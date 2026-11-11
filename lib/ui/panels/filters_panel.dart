@@ -1,0 +1,317 @@
+import 'package:flutter/material.dart';
+
+import '../../core/colorx.dart';
+import '../../engine/filters.dart';
+import '../../state/editor_controller.dart';
+import '../glass.dart';
+import '../l10n.dart';
+import '../theme.dart';
+
+class FiltersPanel extends StatefulWidget {
+  const FiltersPanel({super.key, required this.c});
+
+  final EditorController c;
+
+  @override
+  State<FiltersPanel> createState() => _FiltersPanelState();
+}
+
+class _Param {
+  const _Param(this.key, this.label, this.min, this.max, this.def,
+      {this.integer = false});
+
+  final String key;
+  final String label;
+  final double min;
+  final double max;
+  final double def;
+  final bool integer;
+}
+
+const Map<String, String> _labels = {
+  'brightness': 'Brightness',
+  'contrast': 'Contrast',
+  'saturation': 'Saturation',
+  'hue': 'Hue shift',
+  'temperature': 'Temperature',
+  'color_balance': 'Color balance',
+  'levels': 'Levels',
+  'invert': 'Invert',
+  'grayscale': 'Grayscale',
+  'sepia': 'Sepia',
+  'gradient_map': 'Gradient map',
+  'blur': 'Blur',
+  'sharpen': 'Sharpen',
+  'noise': 'Noise',
+  'mosaic': 'Mosaic',
+  'vignette': 'Vignette',
+  'chromatic': 'Chromatic aberration',
+  'bloom': 'Bloom',
+  'posterize': 'Posterize',
+  'threshold': 'Threshold',
+};
+
+const Set<String> _instant = {'invert', 'grayscale', 'sepia'};
+
+const Map<String, List<_Param>> _schema = {
+  'brightness': [_Param('value', 'Value', -1, 1, 0)],
+  'contrast': [_Param('value', 'Value', -1, 1, 0)],
+  'saturation': [_Param('value', 'Value', -1, 1, 0)],
+  'hue': [_Param('value', 'Value', -180, 180, 0, integer: true)],
+  'temperature': [_Param('value', 'Value', -1, 1, 0)],
+  'color_balance': [
+    _Param('r', 'Red', -0.5, 0.5, 0),
+    _Param('g', 'Green', -0.5, 0.5, 0),
+    _Param('b', 'Blue', -0.5, 0.5, 0),
+  ],
+  'levels': [
+    _Param('black', 'Black', 0, 128, 0, integer: true),
+    _Param('white', 'White', 128, 255, 255, integer: true),
+    _Param('gamma', 'Gamma', 0.2, 3, 1),
+  ],
+  'gradient_map': [],
+  'blur': [_Param('radius', 'Radius', 1, 32, 4, integer: true)],
+  'sharpen': [_Param('amount', 'Amount', 0, 1, 0.5)],
+  'noise': [_Param('amount', 'Amount', 0, 1, 0.2)],
+  'mosaic': [_Param('size', 'Size', 2, 32, 8, integer: true)],
+  'vignette': [_Param('amount', 'Amount', 0, 1, 0.6)],
+  'chromatic': [_Param('shift', 'Shift', 1, 12, 3, integer: true)],
+  'bloom': [_Param('amount', 'Amount', 0, 1, 0.5)],
+  'posterize': [_Param('levels', 'Levels', 2, 12, 4, integer: true)],
+  'threshold': [_Param('value', 'Value', 0, 255, 128, integer: true)],
+};
+
+class _FiltersPanelState extends State<FiltersPanel> {
+  String? _selected;
+  final Map<String, Map<String, double>> _params = {};
+
+  Map<String, double> _paramsFor(String name) =>
+      _params.putIfAbsent(name, () {
+        final m = <String, double>{};
+        for (final p in _schema[name] ?? const <_Param>[]) {
+          m[p.key] = p.def;
+        }
+        if (name == 'gradient_map') {
+          m['color1'] = 0xFF2B1B3D.toDouble();
+          m['color2'] = 0xFFF6C9D4.toDouble();
+        }
+        return m;
+      });
+
+  void _tap(String name) {
+    if (_instant.contains(name)) {
+      widget.c.applyFilter(name, const {});
+      return;
+    }
+    setState(() => _selected = _selected == name ? null : name);
+  }
+
+  void _apply() {
+    final name = _selected;
+    if (name == null) return;
+    widget.c.applyFilter(name, Map.of(_paramsFor(name)));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final desktop = MediaQuery.sizeOf(context).width >= 900;
+    final panel = GlassPanel(
+      radius: Px.radiusCard,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(tr(context, 'Filters'),
+                style: Px.display(context, 16, weight: FontWeight.w500)),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final name in kFilterNames)
+                  Tooltip(
+                    message: tr(context, _labels[name]!),
+                    child: PxPill(
+                      label: tr(context, _labels[name]!),
+                      small: true,
+                      selected: _selected == name,
+                      onTap: () => _tap(name),
+                    ),
+                  ),
+              ],
+            ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              child: _selected == null
+                  ? const SizedBox.shrink()
+                  : _paramsArea(context, _selected!),
+            ),
+          ],
+        ),
+      ),
+    );
+    return desktop ? SizedBox(width: 300, child: panel) : panel;
+  }
+
+  Widget _paramsArea(BuildContext context, String name) {
+    final params = _paramsFor(name);
+    return Padding(
+      key: ValueKey(name),
+      padding: const EdgeInsets.only(top: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (name == 'gradient_map')
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  _colorPill(context, 'color1', params),
+                  const SizedBox(width: 8),
+                  _colorPill(context, 'color2', params),
+                ],
+              ),
+            ),
+          for (final p in _schema[name] ?? const <_Param>[])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: PxSlider(
+                label: tr(context, p.label),
+                value: params[p.key]!,
+                min: p.min,
+                max: p.max,
+                format: p.integer
+                    ? (v) => v.round().toString()
+                    : (v) => v.toStringAsFixed(2),
+                onChanged: (v) => setState(
+                    () => params[p.key] = p.integer ? v.roundToDouble() : v),
+              ),
+            ),
+          const SizedBox(height: 4),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: Tooltip(
+              message: tr(context, 'Apply'),
+              child: PxPill(
+                label: tr(context, 'Apply'),
+                icon: Icons.check,
+                small: true,
+                onTap: _apply,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _colorPill(
+      BuildContext context, String key, Map<String, double> params) {
+    final t = Px.of(context);
+    final color = Color(params[key]!.round());
+    final hex = ColorX.toHex(color);
+    return Tooltip(
+      message: hex,
+      child: Material(
+        color: t.panel,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _pickHue(context, key, params),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: t.panelBorder),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 16,
+                  height: 16,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: color,
+                    border: Border.all(color: t.panelBorder),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(hex,
+                    style: Px.body(context, 12, weight: FontWeight.w600)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _pickHue(
+      BuildContext context, String key, Map<String, double> params) async {
+    final initial = Color(params[key]!.round());
+    final hsv = ColorX.rgbToHsv((initial.r * 255).round(),
+        (initial.g * 255).round(), (initial.b * 255).round());
+    var hue = hsv[0];
+    final result = await showPxDialog<Color>(
+      context,
+      StatefulBuilder(
+        builder: (context, setDialogState) {
+          final t = Px.of(context);
+          final preview = ColorX.fromHsv(hue, hsv[1], hsv[2]);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(tr(context, 'Hue'),
+                  style: Px.display(context, 16, weight: FontWeight.w500)),
+              const SizedBox(height: 12),
+              Container(
+                height: 44,
+                width: double.infinity,
+                decoration: BoxDecoration(
+                  color: preview,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: t.panelBorder),
+                ),
+              ),
+              const SizedBox(height: 12),
+              PxSlider(
+                label: tr(context, 'Hue'),
+                value: hue,
+                min: 0,
+                max: 360,
+                format: (v) => '${v.round()}°',
+                onChanged: (v) => setDialogState(() => hue = v),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  PxPill(
+                    label: tr(context, 'Cancel'),
+                    small: true,
+                    filled: false,
+                    onTap: () => Navigator.of(context).pop(),
+                  ),
+                  const SizedBox(width: 8),
+                  PxPill(
+                    label: tr(context, 'Apply'),
+                    small: true,
+                    onTap: () => Navigator.of(context)
+                        .pop(ColorX.fromHsv(hue, hsv[1], hsv[2])),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() => params[key] = result.toARGB32().toDouble());
+    }
+  }
+}

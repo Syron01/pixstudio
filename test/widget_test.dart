@@ -1,30 +1,61 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-
-import 'package:pixstudio/main.dart';
+import 'package:pixstudio/ui/glass.dart';
+import 'package:pixstudio/ui/l10n.dart';
+import 'package:pixstudio/ui/theme.dart';
 
 void main() {
-  testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  testWidgets('glass design system renders', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: Px.theme(true),
+        home: LocaleScope(
+          model: LocaleModel('en'),
+          child: Scaffold(
+            body: Center(
+              child: GlassPanel(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Builder(
+                      builder: (context) =>
+                          Text('PixStudio', style: Px.display(context, 24)),
+                    ),
+                    const SizedBox(height: 12),
+                    PxPill(label: 'New project', onTap: () {}),
+                    const SizedBox(height: 12),
+                    PxSlider(
+                      value: 24,
+                      min: 1,
+                      max: 400,
+                      label: 'Size',
+                      onChanged: (_) {},
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('PixStudio'), findsOneWidget);
+    expect(find.text('New project'), findsOneWidget);
+    expect(find.text('Size'), findsOneWidget);
+  });
 
-    // Verify that our counter starts at 0.
-    expect(find.text('0'), findsOneWidget);
-    expect(find.text('1'), findsNothing);
-
-    // Tap the '+' icon and trigger a frame.
-    await tester.tap(find.byIcon(Icons.add));
-    await tester.pump();
-
-    // Verify that our counter has incremented.
-    expect(find.text('0'), findsNothing);
-    expect(find.text('1'), findsOneWidget);
+  testWidgets('turkish locale translates', (tester) async {
+    final model = LocaleModel('tr');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LocaleScope(
+          model: model,
+          child: Builder(
+            builder: (context) => Text(tr(context, 'Layers')),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Katmanlar'), findsOneWidget);
   });
 }
