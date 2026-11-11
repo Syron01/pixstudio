@@ -68,9 +68,28 @@ class Raster {
       return;
     }
     if (a == 0 || !inBounds(x, y)) return;
+    if (mode == PixBlend.dissolve) {
+      if (dissolveKeeps(x, y, (a / 255) * opacity)) {
+        blendPixel(x, y, r, g, b, 255);
+      }
+      return;
+    }
     final i = idx(x, y);
     final sa = (a / 255) * opacity;
     final da = bytes[i + 3] / 255;
+    if (mode == PixBlend.behind) {
+      // dst-over: source only shows where destination is transparent.
+      final oa = da + sa * (1 - da);
+      if (oa <= 0) return;
+      final ks = sa * (1 - da);
+      final src = [r, g, b];
+      for (var c = 0; c < 3; c++) {
+        final v = (bytes[i + c] * da + src[c] * ks) / oa;
+        bytes[i + c] = v.round().clamp(0, 255);
+      }
+      bytes[i + 3] = (oa * 255).round().clamp(0, 255);
+      return;
+    }
     if (da == 0) {
       blendPixel(x, y, r, g, b, a, opacity: opacity);
       return;

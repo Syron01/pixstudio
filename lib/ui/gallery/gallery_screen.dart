@@ -13,6 +13,8 @@ import '../l10n.dart';
 import '../theme.dart';
 import 'new_project_dialog.dart';
 
+const double _contentMaxWidth = 1180;
+
 class GalleryScreen extends StatefulWidget {
   const GalleryScreen({
     super.key,
@@ -119,11 +121,11 @@ class _GalleryScreenState extends State<GalleryScreen>
     );
   }
 
-  Future<void> _newProject() async {
+  Future<void> _newProject({String? presetLabel}) async {
     if (_busy) return;
-    final result = await showPxDialog<(PaintDocument, String)>(
+    final result = await showNewProjectDialog(
       context,
-      const NewProjectDialog(),
+      presetLabel: presetLabel,
     );
     if (!mounted || result == null) return;
     final (doc, id) = result;
@@ -195,7 +197,7 @@ class _GalleryScreenState extends State<GalleryScreen>
     final t = Px.of(context);
     final title = Text(
       'PixStudio',
-      style: Px.display(context, width < 620 ? 40 : 52),
+      style: Px.display(context, width < 600 ? 36 : 44),
     );
     final tagline = Text(
       tr(context, 'Every pro feature free. No ads. No paywalls.'),
@@ -207,24 +209,24 @@ class _GalleryScreenState extends State<GalleryScreen>
       onTap: widget.onSettings,
     );
     final newButton = PxPill(
-      label: tr(context, 'New project'),
+      label: tr(context, 'New canvas'),
       icon: Icons.add,
-      onTap: _newProject,
+      selected: true,
+      onTap: () => _newProject(),
     );
-    if (width < 620) {
+    if (width < 600) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
               Expanded(child: title),
-              const SizedBox(width: 12),
               settingsButton,
             ],
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
           tagline,
-          const SizedBox(height: 18),
+          const SizedBox(height: 16),
           newButton,
         ],
       );
@@ -232,11 +234,12 @@ class _GalleryScreenState extends State<GalleryScreen>
     return Row(
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [title, const SizedBox(height: 8), tagline],
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [title, const SizedBox(height: 8), tagline],
+          ),
         ),
-        const Spacer(),
         settingsButton,
         const SizedBox(width: 12),
         newButton,
@@ -251,98 +254,110 @@ class _GalleryScreenState extends State<GalleryScreen>
       backgroundColor: t.bg,
       body: Stack(
         children: [
-          Positioned.fill(child: CustomPaint(painter: _GlowBgPainter(t))),
           SafeArea(
             child: LayoutBuilder(
               builder: (context, constraints) {
-                final width = constraints.maxWidth;
-                final pad = width < 600 ? 16.0 : 28.0;
-                final cols = width < 640
+                final width = math.min(constraints.maxWidth, _contentMaxWidth);
+                final pad = constraints.maxWidth < 600 ? 16.0 : 32.0;
+                final inner = width - pad * 2;
+                final cols = inner < 420
                     ? 2
-                    : width < 1000
-                        ? 3
-                        : width < 1360
-                            ? 4
-                            : width < 1720
-                                ? 5
-                                : 6;
+                    : inner < 640
+                    ? 3
+                    : inner < 860
+                    ? 4
+                    : 5;
                 final projects = _projects;
-                return CustomScrollView(
-                  slivers: [
-                    SliverToBoxAdapter(
-                      child: Padding(
-                        padding: EdgeInsets.fromLTRB(pad, 28, pad, 22),
-                        child: _header(context, width),
-                      ),
-                    ),
-                    if (projects == null)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: Center(
-                          child: SizedBox(
-                            width: 26,
-                            height: 26,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: t.accent,
+                return Center(
+                  child: SizedBox(
+                    width: width,
+                    child: CustomScrollView(
+                      slivers: [
+                        SliverToBoxAdapter(
+                          child: Padding(
+                            padding: EdgeInsets.fromLTRB(pad, 28, pad, 24),
+                            child: _header(context, constraints.maxWidth),
+                          ),
+                        ),
+                        if (projects == null)
+                          const SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: Center(
+                              child: SizedBox(
+                                width: 24,
+                                height: 24,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ),
+                          )
+                        else if (projects.isEmpty)
+                          SliverFillRemaining(
+                            hasScrollBody: false,
+                            child: _EmptyState(
+                              pad: pad,
+                              onNew: (preset) =>
+                                  _newProject(presetLabel: preset),
+                            ),
+                          )
+                        else ...[
+                          SliverToBoxAdapter(
+                            child: Padding(
+                              padding: EdgeInsets.fromLTRB(pad, 0, pad, 14),
+                              child: Row(
+                                children: [
+                                  Text(
+                                    tr(context, 'Canvases'),
+                                    style: Px.body(
+                                      context,
+                                      13,
+                                      weight: FontWeight.w700,
+                                      color: t.muted,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    '${projects.length}',
+                                    style: Px.body(
+                                      context,
+                                      13,
+                                      color: t.muted.withValues(alpha: 0.7),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
-                        ),
-                      )
-                    else if (projects.isEmpty)
-                      SliverFillRemaining(
-                        hasScrollBody: false,
-                        child: _EmptyState(onNew: _newProject),
-                      )
-                    else ...[
-                      SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(pad, 4, pad, 12),
-                          child: Row(
-                            children: [
-                              Text(
-                                tr(context, 'Projects'),
-                                style: Px.body(context, 13,
-                                    weight: FontWeight.w700, color: t.muted),
-                              ),
-                              const SizedBox(width: 8),
-                              Text(
-                                '${projects.length}',
-                                style: Px.body(context, 13,
-                                    color: t.muted.withValues(alpha: 0.7)),
-                              ),
-                            ],
+                          SliverPadding(
+                            padding: EdgeInsets.fromLTRB(pad, 0, pad, 40),
+                            sliver: SliverGrid(
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                    crossAxisCount: cols,
+                                    mainAxisSpacing: 16,
+                                    crossAxisSpacing: 16,
+                                    mainAxisExtent: 224,
+                                  ),
+                              delegate: SliverChildBuilderDelegate((
+                                context,
+                                i,
+                              ) {
+                                final meta = projects[i];
+                                return _ProjectCard(
+                                  key: ValueKey(meta.id),
+                                  meta: meta,
+                                  store: widget.store,
+                                  onOpen: () => widget.onOpen(meta.id),
+                                  onActions: () => _showActions(meta),
+                                );
+                              }, childCount: projects.length),
+                            ),
                           ),
-                        ),
-                      ),
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(pad, 0, pad, 36),
-                        sliver: SliverGrid(
-                          gridDelegate:
-                              SliverGridDelegateWithFixedCrossAxisCount(
-                            crossAxisCount: cols,
-                            mainAxisSpacing: 16,
-                            crossAxisSpacing: 16,
-                            childAspectRatio: 0.8,
-                          ),
-                          delegate: SliverChildBuilderDelegate(
-                            (context, i) {
-                              final meta = projects[i];
-                              return _ProjectCard(
-                                key: ValueKey(meta.id),
-                                meta: meta,
-                                store: widget.store,
-                                index: i,
-                                onOpen: () => widget.onOpen(meta.id),
-                                onActions: () => _showActions(meta),
-                              );
-                            },
-                            childCount: projects.length,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
+                        ],
+                      ],
+                    ),
+                  ),
                 );
               },
             ),
@@ -413,14 +428,12 @@ class _ProjectCard extends StatefulWidget {
     super.key,
     required this.meta,
     required this.store,
-    required this.index,
     required this.onOpen,
     required this.onActions,
   });
 
   final ProjectMeta meta;
   final ProjectStore store;
-  final int index;
   final VoidCallback onOpen;
   final VoidCallback onActions;
 
@@ -430,16 +443,12 @@ class _ProjectCard extends StatefulWidget {
 
 class _ProjectCardState extends State<_ProjectCard> {
   late Future<File?> _thumb;
-  bool _entered = false;
   bool _hovered = false;
 
   @override
   void initState() {
     super.initState();
     _thumb = _loadThumb();
-    Future.delayed(Duration(milliseconds: 40 * math.min(widget.index, 11)), () {
-      if (mounted) setState(() => _entered = true);
-    });
   }
 
   Future<File?> _loadThumb() async {
@@ -460,160 +469,151 @@ class _ProjectCardState extends State<_ProjectCard> {
     }
   }
 
-  Widget _placeholder(PxTokens t) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [t.canvasBg, Color.lerp(t.canvasBg, t.glow, 0.16)!],
-        ),
-      ),
-      child: Center(
-        child: Icon(
-          Icons.brush_outlined,
-          size: 26,
-          color: t.muted.withValues(alpha: 0.55),
-        ),
-      ),
-    );
-  }
+  Widget _placeholder(PxTokens t) => Center(
+    child: Icon(
+      Icons.brush_outlined,
+      size: 24,
+      color: t.muted.withValues(alpha: 0.5),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
     final meta = widget.meta;
     return MouseRegion(
+      cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onOpen,
-        child: AnimatedScale(
-          scale: _hovered ? 1.025 : 1.0,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          child: AnimatedOpacity(
-            opacity: _entered ? 1 : 0,
-            duration: const Duration(milliseconds: 420),
-            child: AnimatedSlide(
-              offset: _entered ? Offset.zero : const Offset(0, 0.06),
-              duration: const Duration(milliseconds: 420),
-              curve: Curves.easeOutCubic,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 200),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(Px.radiusCard),
-                  boxShadow: _hovered
-                      ? [
-                          BoxShadow(
-                            color: t.glow.withValues(alpha: 0.22),
-                            blurRadius: 30,
-                            offset: const Offset(0, 8),
-                          ),
-                        ]
-                      : [],
-                ),
-                child: GlassPanel(
-                  radius: Px.radiusCard,
-                  padding: const EdgeInsets.all(10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(14),
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              FutureBuilder<File?>(
-                                future: _thumb,
-                                builder: (context, snap) {
-                                  final file = snap.data;
-                                  if (file == null) return _placeholder(t);
-                                  return Image.file(
-                                    file,
-                                    fit: BoxFit.cover,
-                                    gaplessPlayback: true,
-                                    errorBuilder: (context, _, _) =>
-                                        _placeholder(t),
-                                  );
-                                },
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: t.panel,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: _hovered ? t.accent.withValues(alpha: 0.6) : t.panelBorder,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(10),
+                  child: ColoredBox(
+                    color: t.canvasBg,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        FutureBuilder<File?>(
+                          future: _thumb,
+                          builder: (context, snap) {
+                            final file = snap.data;
+                            if (file == null) return _placeholder(t);
+                            return Image.file(
+                              file,
+                              fit: BoxFit.contain,
+                              gaplessPlayback: true,
+                              errorBuilder: (context, _, _) => _placeholder(t),
+                            );
+                          },
+                        ),
+                        if (meta.frameCount > 1)
+                          Positioned(
+                            top: 6,
+                            right: 6,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 3,
                               ),
-                              if (meta.frameCount > 1)
-                                Positioned(
-                                  top: 8,
-                                  right: 8,
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 7, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: t.pill,
-                                      borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(color: t.panelBorder),
-                                    ),
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(Icons.movie_outlined,
-                                            size: 10, color: t.pillText),
-                                        const SizedBox(width: 3),
-                                        Text(
-                                          '${meta.frameCount}',
-                                          style: Px.body(context, 10,
-                                              weight: FontWeight.w700,
-                                              color: t.pillText),
-                                        ),
-                                      ],
+                              decoration: BoxDecoration(
+                                color: t.pill,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.movie_outlined,
+                                    size: 10,
+                                    color: t.pillText,
+                                  ),
+                                  const SizedBox(width: 3),
+                                  Text(
+                                    '${meta.frameCount}',
+                                    style: Px.body(
+                                      context,
+                                      10,
+                                      weight: FontWeight.w700,
+                                      color: t.pillText,
                                     ),
                                   ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              meta.name,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style:
-                                  Px.body(context, 14, weight: FontWeight.w600),
-                            ),
-                          ),
-                          Tooltip(
-                            message: tr(context, 'More'),
-                            child: Material(
-                              color: Colors.transparent,
-                              shape: const CircleBorder(),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                customBorder: const CircleBorder(),
-                                onTap: widget.onActions,
-                                child: Padding(
-                                  padding: const EdgeInsets.all(5),
-                                  child: Icon(Icons.more_horiz,
-                                      size: 17, color: t.muted),
-                                ),
+                                ],
                               ),
                             ),
                           ),
-                        ],
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        '${meta.width}×${meta.height} · ${_fmtDate(meta.modified)}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Px.body(context, 11, color: t.muted),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(4, 8, 0, 2),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            meta.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Px.body(
+                              context,
+                              13,
+                              weight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            '${meta.width}×${meta.height} · '
+                            '${_fmtDate(meta.modified)}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Px.body(context, 11, color: t.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Tooltip(
+                      message: tr(context, 'More'),
+                      child: Material(
+                        color: Colors.transparent,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          customBorder: const CircleBorder(),
+                          onTap: widget.onActions,
+                          child: Padding(
+                            padding: const EdgeInsets.all(6),
+                            child: Icon(
+                              Icons.more_horiz,
+                              size: 18,
+                              color: t.muted,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -626,8 +626,13 @@ class _ProjectActionsSheet extends StatelessWidget {
 
   final ProjectMeta meta;
 
-  Widget _action(BuildContext context, IconData icon, String label,
-      String value, Color color) {
+  Widget _action(
+    BuildContext context,
+    IconData icon,
+    String label,
+    String value,
+    Color color,
+  ) {
     return Material(
       color: Colors.transparent,
       borderRadius: BorderRadius.circular(14),
@@ -643,8 +648,12 @@ class _ProjectActionsSheet extends StatelessWidget {
               const SizedBox(width: 12),
               Text(
                 label,
-                style:
-                    Px.body(context, 14, weight: FontWeight.w600, color: color),
+                style: Px.body(
+                  context,
+                  14,
+                  weight: FontWeight.w600,
+                  color: color,
+                ),
               ),
             ],
           ),
@@ -684,14 +693,34 @@ class _ProjectActionsSheet extends StatelessWidget {
           ),
           Divider(height: 1, color: t.panelBorder),
           const SizedBox(height: 6),
-          _action(context, Icons.folder_open_outlined, tr(context, 'Open'),
-              'open', t.text),
-          _action(context, Icons.edit_outlined, tr(context, 'Rename'), 'rename',
-              t.text),
-          _action(context, Icons.content_copy, tr(context, 'Duplicate'),
-              'duplicate', t.text),
-          _action(context, Icons.delete_outline, tr(context, 'Delete'),
-              'delete', t.danger),
+          _action(
+            context,
+            Icons.folder_open_outlined,
+            tr(context, 'Open'),
+            'open',
+            t.text,
+          ),
+          _action(
+            context,
+            Icons.edit_outlined,
+            tr(context, 'Rename'),
+            'rename',
+            t.text,
+          ),
+          _action(
+            context,
+            Icons.content_copy,
+            tr(context, 'Duplicate'),
+            'duplicate',
+            t.text,
+          ),
+          _action(
+            context,
+            Icons.delete_outline,
+            tr(context, 'Delete'),
+            'delete',
+            t.danger,
+          ),
         ],
       ),
     );
@@ -766,8 +795,10 @@ class _DeleteDialog extends StatelessWidget {
                 Icon(Icons.warning_amber_rounded, color: t.danger, size: 22),
                 const SizedBox(width: 10),
                 Expanded(
-                  child: Text(tr(context, 'Delete'),
-                      style: Px.display(context, 22)),
+                  child: Text(
+                    tr(context, 'Delete'),
+                    style: Px.display(context, 22),
+                  ),
                 ),
               ],
             ),
@@ -822,8 +853,12 @@ class _DangerPill extends StatelessWidget {
               const SizedBox(width: 8),
               Text(
                 label,
-                style: Px.body(context, 14,
-                    weight: FontWeight.w700, color: t.pill),
+                style: Px.body(
+                  context,
+                  14,
+                  weight: FontWeight.w700,
+                  color: t.pill,
+                ),
               ),
             ],
           ),
@@ -833,156 +868,79 @@ class _DangerPill extends StatelessWidget {
   }
 }
 
-class _EmptyState extends StatefulWidget {
-  const _EmptyState({required this.onNew});
+class _EmptyState extends StatelessWidget {
+  const _EmptyState({required this.pad, required this.onNew});
 
-  final VoidCallback onNew;
-
-  @override
-  State<_EmptyState> createState() => _EmptyStateState();
-}
-
-class _EmptyStateState extends State<_EmptyState>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _pulse = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 2600),
-  )..repeat(reverse: true);
-  late final CurvedAnimation _breath =
-      CurvedAnimation(parent: _pulse, curve: Curves.easeInOut);
-
-  @override
-  void dispose() {
-    _breath.dispose();
-    _pulse.dispose();
-    super.dispose();
-  }
+  final double pad;
+  final void Function(String? presetLabel) onNew;
 
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
     return Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 190,
-            height: 190,
-            child: AnimatedBuilder(
-              animation: _breath,
-              builder: (context, _) => CustomPaint(
-                painter: _SpherePainter(t, _breath.value),
+      child: Padding(
+        padding: EdgeInsets.symmetric(horizontal: pad, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 200,
+                height: 132,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: t.panelBorder),
+                ),
+                child: Center(
+                  child: Icon(
+                    Icons.brush_outlined,
+                    size: 36,
+                    color: t.muted.withValues(alpha: 0.6),
+                  ),
+                ),
               ),
-            ),
+              const SizedBox(height: 28),
+              Text(
+                tr(context, 'Start your first canvas'),
+                textAlign: TextAlign.center,
+                style: Px.display(context, 28),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                tr(
+                  context,
+                  'Pick a size for what you are making, from a square post to a phone wallpaper.',
+                ),
+                textAlign: TextAlign.center,
+                style: Px.body(context, 14, color: t.muted),
+              ),
+              const SizedBox(height: 24),
+              PxPill(
+                label: tr(context, 'New canvas'),
+                icon: Icons.add,
+                selected: true,
+                onTap: () => onNew(null),
+              ),
+              const SizedBox(height: 20),
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final label in const ['Square', 'HD', 'Phone wallpaper'])
+                    PxPill(
+                      label: tr(context, label),
+                      small: true,
+                      filled: false,
+                      onTap: () => onNew(label),
+                    ),
+                ],
+              ),
+            ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            tr(context, 'Start your first drawing'),
-            style: Px.display(context, 26),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            tr(context, 'No projects yet'),
-            style: Px.body(context, 13, color: t.muted),
-          ),
-          const SizedBox(height: 24),
-          PxPill(
-            label: tr(context, 'New project'),
-            icon: Icons.add,
-            onTap: widget.onNew,
-          ),
-        ],
+        ),
       ),
     );
   }
-}
-
-class _SpherePainter extends CustomPainter {
-  _SpherePainter(this.t, this.pulse);
-
-  final PxTokens t;
-  final double pulse;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = size.center(Offset.zero);
-    final r = size.shortestSide * 0.31;
-    final haloRect = Rect.fromCircle(center: c, radius: r * 2.1);
-    canvas.drawCircle(
-      c,
-      r * 2.1,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [
-            t.glow.withValues(alpha: 0.26 + 0.12 * pulse),
-            t.glow.withValues(alpha: 0),
-          ],
-        ).createShader(haloRect),
-    );
-    final sphereRect = Rect.fromCircle(center: c, radius: r);
-    canvas.drawCircle(
-      c,
-      r,
-      Paint()
-        ..shader = const RadialGradient(
-          center: Alignment(-0.35, -0.4),
-          radius: 1.15,
-          colors: [
-            Color(0xFFFFE3EB),
-            Color(0xFFFF9EBB),
-            Color(0xFFC46A8C),
-            Color(0xFF8E4A66),
-          ],
-          stops: [0, 0.45, 0.8, 1],
-        ).createShader(sphereRect),
-    );
-    canvas.drawCircle(
-      c + Offset(-r * 0.34, -r * 0.44),
-      r * 0.16,
-      Paint()
-        ..color = Colors.white.withValues(alpha: 0.75)
-        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6),
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _SpherePainter old) =>
-      old.pulse != pulse || old.t != t;
-}
-
-class _GlowBgPainter extends CustomPainter {
-  _GlowBgPainter(this.t);
-
-  final PxTokens t;
-
-  void _glow(Canvas canvas, Offset center, double radius, Color color) {
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()
-        ..shader = RadialGradient(
-          colors: [color, color.withValues(alpha: 0)],
-        ).createShader(Rect.fromCircle(center: center, radius: radius)),
-    );
-  }
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = t.bg);
-    final base = size.shortestSide;
-    _glow(canvas, Offset(size.width * 0.16, size.height * 0.06), base * 0.95,
-        t.bgGlow);
-    _glow(
-        canvas,
-        Offset(size.width * 0.88, size.height * 0.94),
-        base * 0.85,
-        Color.lerp(t.glow, const Color(0xFFE8A87C), 0.6)!
-            .withValues(alpha: 0.09));
-    _glow(canvas, Offset(size.width * 0.6, size.height * 0.42), base * 0.6,
-        t.glow.withValues(alpha: 0.05));
-  }
-
-  @override
-  bool shouldRepaint(covariant _GlowBgPainter old) => old.t != t;
 }

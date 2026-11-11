@@ -60,7 +60,18 @@ class _PixStudioAppState extends State<PixStudioApp> {
       child: MaterialApp(
         title: 'PixStudio',
         debugShowCheckedModeBanner: false,
-        theme: Px.theme(settings.dark),
+        theme: Px.theme(settings.appearance),
+        builder: (context, child) {
+          final mq = MediaQuery.of(context);
+          return MediaQuery(
+            data: mq.copyWith(
+              textScaler: TextScaler.linear(
+                mq.textScaler.scale(1) * Px.uiScale,
+              ),
+            ),
+            child: child!,
+          );
+        },
         home: GalleryScreen(
           store: store,
           settings: settings,

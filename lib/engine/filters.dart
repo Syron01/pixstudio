@@ -113,6 +113,50 @@ Uint8List runFilter(FilterJob j) {
         px[i] = (px[i] + t).round().clamp(0, 255);
         px[i + 2] = (px[i + 2] - t).round().clamp(0, 255);
       }
+    case 'gaussian_blur':
+      _gaussianBlur(j, _p(j, 'radius', 3).clamp(0.5, 32).toDouble());
+    case 'motion_blur':
+      _motionBlur(j, _p(j, 'length', 12).round().clamp(1, 64),
+          _p(j, 'angle', 0));
+    case 'radial_blur':
+      _radialBlur(j, _p(j, 'amount', 0.3).clamp(0, 1).toDouble());
+    case 'unsharp_mask':
+      _unsharpMask(j, _p(j, 'radius', 2).clamp(0.5, 16).toDouble(),
+          _p(j, 'amount', 1).clamp(0, 4).toDouble());
+    case 'emboss':
+      _emboss(j, _p(j, 'strength', 1).clamp(0.1, 4).toDouble());
+    case 'edge_detect':
+      _edgeDetect(j, _p(j, 'strength', 1).clamp(0.1, 6).toDouble());
+    case 'soft_glow':
+      _softGlow(j, _p(j, 'radius', 8).clamp(1, 32).toDouble(),
+          _p(j, 'amount', 0.5).clamp(0, 1).toDouble());
+    case 'halftone':
+      _halftone(j, _p(j, 'cell', 6).round().clamp(3, 16));
+    case 'pixel_grid':
+      _pixelGrid(j, _p(j, 'size', 8).round().clamp(2, 48),
+          _p(j, 'line', 0.35).clamp(0, 1).toDouble());
+    case 'oil_paint':
+      _kuwahara(j, _p(j, 'radius', 3).round().clamp(1, 5));
+    case 'watercolor':
+      _watercolor(j, _p(j, 'radius', 2).clamp(0.5, 6).toDouble());
+    case 'lineart':
+      _lineart(j, _p(j, 'threshold', 32).clamp(0, 200).toDouble());
+    case 'remove_white':
+      _removeWhite(j, _p(j, 'tolerance', 0).clamp(0, 0.9).toDouble());
+    case 'channel_shift':
+      _channelShift(j, _p(j, 'dx', 4).round().clamp(-32, 32),
+          _p(j, 'dy', 0).round().clamp(-32, 32));
+    case 'solarize':
+      _solarize(j, _p(j, 'threshold', 128).clamp(0, 255).toDouble());
+    case 'auto_levels':
+      _autoLevels(j);
+    case 'cartoon':
+      _cartoon(j, _p(j, 'levels', 6).round().clamp(2, 12),
+          _p(j, 'edge', 0.8).clamp(0, 1).toDouble());
+    case 'crosshatch':
+      _crosshatch(j, _p(j, 'spacing', 6).round().clamp(3, 16));
+    case 'dither':
+      _dither(j, _p(j, 'levels', 2).round().clamp(2, 8));
   }
   return px;
 }
@@ -316,6 +360,517 @@ void _colorBalance(FilterJob j) {
   }
 }
 
+double _c01(double v) => v < 0.0 ? 0.0 : (v > 1.0 ? 1.0 : v);
+
+int _cl(int v, int max) => v < 0 ? 0 : (v > max ? max : v);
+
+Float32List _toFloat(Uint8List px) {
+  final f = Float32List(px.length);
+  for (var i = 0; i < px.length; i++) {
+    f[i] = px[i].toDouble();
+  }
+  return f;
+}
+
+/// Writes float RGBA back into [px], clamped. Alpha is left alone unless
+/// [withAlpha] is set.
+void _fromFloat(Float32List f, Uint8List px, {bool withAlpha = false}) {
+  for (var i = 0; i < px.length; i++) {
+    if (!withAlpha && (i & 3) == 3) continue;
+    px[i] = f[i].round().clamp(0, 255);
+  }
+}
+
+/// Rec.601-ish luminance plane, one value per pixel.
+Float32List _lumF(Uint8List px) {
+  final n = px.length >> 2;
+  final l = Float32List(n);
+  for (var p = 0; p < n; p++) {
+    final i = p * 4;
+    l[p] = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
+  }
+  return l;
+}
+
+/// Sobel gradient magnitude of a luminance plane, normalised so a full
+/// black-to-white step gives about 255.
+Float32List _sobelMag(Float32List lum, int w, int h) {
+  final m = Float32List(w * h);
+  for (var y = 0; y < h; y++) {
+    final top = _cl(y - 1, h - 1) * w;
+    final mid = y * w;
+    final bot = _cl(y + 1, h - 1) * w;
+    for (var x = 0; x < w; x++) {
+      final l = _cl(x - 1, w - 1), r = _cl(x + 1, w - 1);
+      final gx = (lum[top + r] + 2 * lum[mid + r] + lum[bot + r]) -
+          (lum[top + l] + 2 * lum[mid + l] + lum[bot + l]);
+      final gy = (lum[bot + l] + 2 * lum[bot + x] + lum[bot + r]) -
+          (lum[top + l] + 2 * lum[top + x] + lum[top + r]);
+      m[mid + x] = math.sqrt(gx * gx + gy * gy) / 4;
+    }
+  }
+  return m;
+}
+
+/// Box radii whose three successive passes approximate a Gaussian of [sigma]
+/// (Kovesi's method). Each pass is O(n) regardless of radius.
+List<int> _boxRadii(double sigma) {
+  const passes = 3;
+  final wIdeal = math.sqrt(12 * sigma * sigma / passes + 1);
+  var wl = wIdeal.floor();
+  if (wl.isEven) wl--;
+  final wu = wl + 2;
+  final m = ((12 * sigma * sigma - passes * wl * wl - 4 * passes * wl -
+              3 * passes) /
+          (-4 * wl - 4))
+      .round();
+  return [
+    for (var i = 0; i < passes; i++) ((i < m ? wl : wu) - 1) ~/ 2,
+  ];
+}
+
+/// One running-sum box pass over RGBA float data, horizontal or vertical,
+/// with clamped edges.
+void _boxBlurF(Float32List src, Float32List dst, int w, int h, int r,
+    bool horizontal) {
+  final len = horizontal ? w : h;
+  final lines = horizontal ? h : w;
+  final stride = horizontal ? 4 : w * 4;
+  final div = 1 / (2 * r + 1);
+  for (var l = 0; l < lines; l++) {
+    final base = horizontal ? l * w * 4 : l * 4;
+    for (var c = 0; c < 4; c++) {
+      var acc = 0.0;
+      for (var t = -r; t <= r; t++) {
+        acc += src[base + _cl(t, len - 1) * stride + c];
+      }
+      for (var p = 0; p < len; p++) {
+        dst[base + p * stride + c] = acc * div;
+        final add = _cl(p + r + 1, len - 1);
+        final rem = _cl(p - r, len - 1);
+        acc += src[base + add * stride + c] - src[base + rem * stride + c];
+      }
+    }
+  }
+}
+
+/// Gaussian blur of [sigma] done in place on RGBA float [buf].
+void _gaussApprox(Float32List buf, int w, int h, double sigma) {
+  final tmp = Float32List(buf.length);
+  for (final r in _boxRadii(sigma)) {
+    _boxBlurF(buf, tmp, w, h, r, true);
+    _boxBlurF(tmp, buf, w, h, r, false);
+  }
+}
+
+void _gaussianBlur(FilterJob j, double sigma) {
+  final f = _toFloat(j.bytes);
+  _gaussApprox(f, j.width, j.height, sigma);
+  _fromFloat(f, j.bytes, withAlpha: true);
+}
+
+void _unsharpMask(FilterJob j, double sigma, double amount) {
+  final orig = _toFloat(j.bytes);
+  final blur = Float32List.fromList(orig);
+  _gaussApprox(blur, j.width, j.height, sigma);
+  final out = Float32List(orig.length);
+  for (var i = 0; i < orig.length; i++) {
+    out[i] = orig[i] + (orig[i] - blur[i]) * amount;
+  }
+  _fromFloat(out, j.bytes);
+}
+
+void _motionBlur(FilterJob j, int len, double angleDeg) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final src = Uint8List.fromList(px);
+  final a = angleDeg * math.pi / 180;
+  final dx = math.cos(a), dy = math.sin(a);
+  final steps = math.max(2, len);
+  final half = len / 2;
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      var r = 0, g = 0, b = 0;
+      for (var k = 0; k < steps; k++) {
+        final t = -half + len * k / (steps - 1);
+        final sx = _cl((x + t * dx).round(), w - 1);
+        final sy = _cl((y + t * dy).round(), h - 1);
+        final s = (sy * w + sx) * 4;
+        r += src[s];
+        g += src[s + 1];
+        b += src[s + 2];
+      }
+      final o = (y * w + x) * 4;
+      px[o] = r ~/ steps;
+      px[o + 1] = g ~/ steps;
+      px[o + 2] = b ~/ steps;
+    }
+  }
+}
+
+void _radialBlur(FilterJob j, double amount) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final src = Uint8List.fromList(px);
+  final cx = w / 2, cy = h / 2;
+  const samples = 16;
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      var r = 0, g = 0, b = 0;
+      for (var k = 0; k < samples; k++) {
+        final f = amount * k / (samples - 1);
+        final sx = _cl((x + (cx - x) * f).round(), w - 1);
+        final sy = _cl((y + (cy - y) * f).round(), h - 1);
+        final s = (sy * w + sx) * 4;
+        r += src[s];
+        g += src[s + 1];
+        b += src[s + 2];
+      }
+      final o = (y * w + x) * 4;
+      px[o] = r ~/ samples;
+      px[o + 1] = g ~/ samples;
+      px[o + 2] = b ~/ samples;
+    }
+  }
+}
+
+void _emboss(FilterJob j, double strength) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final lum = _lumF(px);
+  // Zero-sum diagonal relief kernel, so flat areas land on mid-grey (128).
+  const k = <double>[-1, -1, 0, -1, 0, 1, 0, 1, 1];
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      var s = 0.0;
+      var q = 0;
+      for (var dy = -1; dy <= 1; dy++) {
+        final row = _cl(y + dy, h - 1) * w;
+        for (var dx = -1; dx <= 1; dx++) {
+          s += k[q++] * lum[row + _cl(x + dx, w - 1)];
+        }
+      }
+      final v = (s * strength + 128).round().clamp(0, 255);
+      final o = (y * w + x) * 4;
+      px[o] = v;
+      px[o + 1] = v;
+      px[o + 2] = v;
+    }
+  }
+}
+
+void _edgeDetect(FilterJob j, double strength) {
+  final px = j.bytes;
+  final mag = _sobelMag(_lumF(px), j.width, j.height);
+  for (var p = 0; p < mag.length; p++) {
+    final v = (mag[p] * strength).round().clamp(0, 255);
+    final o = p * 4;
+    px[o] = v;
+    px[o + 1] = v;
+    px[o + 2] = v;
+  }
+}
+
+void _softGlow(FilterJob j, double sigma, double amount) {
+  final orig = _toFloat(j.bytes);
+  final glow = Float32List.fromList(orig);
+  _gaussApprox(glow, j.width, j.height, sigma);
+  final out = Float32List(orig.length);
+  for (var i = 0; i < orig.length; i++) {
+    final a = orig[i] / 255;
+    final b = _c01(glow[i] / 255 * amount);
+    out[i] = (1 - (1 - a) * (1 - b)) * 255;
+  }
+  _fromFloat(out, j.bytes);
+}
+
+/// Grayscale halftone: one black dot per cell, dot area proportional to
+/// the cell's darkness.
+void _halftone(FilterJob j, int cell) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final lum = _lumF(px);
+  final out = Float32List(w * h)..fillRange(0, w * h, 255);
+  for (var by = 0; by < h; by += cell) {
+    for (var bx = 0; bx < w; bx += cell) {
+      final x1 = math.min(bx + cell, w), y1 = math.min(by + cell, h);
+      var sum = 0.0;
+      var n = 0;
+      for (var y = by; y < y1; y++) {
+        for (var x = bx; x < x1; x++) {
+          sum += lum[y * w + x];
+          n++;
+        }
+      }
+      final dark = 1 - sum / n / 255;
+      // Radius grows with sqrt(darkness) so dot area is proportional to
+      // darkness, and a fully dark cell still reaches its corners.
+      final radius = cell * math.sqrt(dark) / math.sqrt(2);
+      final cx = bx + (cell - 1) / 2, cy = by + (cell - 1) / 2;
+      for (var y = by; y < y1; y++) {
+        for (var x = bx; x < x1; x++) {
+          final d = math.sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+          final cover = radius <= 0 ? 0.0 : _c01(radius - d + 0.5);
+          out[y * w + x] = 255 * (1 - cover);
+        }
+      }
+    }
+  }
+  for (var p = 0; p < w * h; p++) {
+    final v = out[p].round();
+    final o = p * 4;
+    px[o] = v;
+    px[o + 1] = v;
+    px[o + 2] = v;
+  }
+}
+
+/// Mosaic blocks with a darkened grid line along each block's top and left.
+void _pixelGrid(FilterJob j, int size, double line) {
+  _mosaic(j, size);
+  final w = j.width, h = j.height, px = j.bytes;
+  final keep = 1 - line;
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      if (x % size != 0 && y % size != 0) continue;
+      final o = (y * w + x) * 4;
+      for (var c = 0; c < 3; c++) {
+        px[o + c] = (px[o + c] * keep).round();
+      }
+    }
+  }
+}
+
+/// Kuwahara filter: for each pixel pick the quadrant window with the lowest
+/// luminance variance and take its mean colour. Gives an oil-paint look.
+void _kuwahara(FilterJob j, int r) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final src = Uint8List.fromList(px);
+  final lum = _lumF(src);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      var bestVar = double.infinity;
+      var br = 0.0, bg = 0.0, bb = 0.0;
+      for (var q = 0; q < 4; q++) {
+        final x0 = (q & 1) == 0 ? x - r : x;
+        final y0 = (q & 2) == 0 ? y - r : y;
+        var n = 0;
+        var sl = 0.0, sl2 = 0.0, sr = 0.0, sg = 0.0, sb = 0.0;
+        for (var yy = y0; yy <= y0 + r; yy++) {
+          final row = _cl(yy, h - 1) * w;
+          for (var xx = x0; xx <= x0 + r; xx++) {
+            final p = row + _cl(xx, w - 1);
+            final l = lum[p];
+            sl += l;
+            sl2 += l * l;
+            final i = p * 4;
+            sr += src[i];
+            sg += src[i + 1];
+            sb += src[i + 2];
+            n++;
+          }
+        }
+        final mean = sl / n;
+        final variance = sl2 / n - mean * mean;
+        if (variance < bestVar) {
+          bestVar = variance;
+          br = sr / n;
+          bg = sg / n;
+          bb = sb / n;
+        }
+      }
+      final o = (y * w + x) * 4;
+      px[o] = br.round();
+      px[o + 1] = bg.round();
+      px[o + 2] = bb.round();
+    }
+  }
+}
+
+/// Simplified watercolour: soft smoothing, a little posterisation, paper
+/// grain, and darkened edges.
+void _watercolor(FilterJob j, double sigma) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final mags = _sobelMag(_lumF(px), w, h);
+  final f = _toFloat(px);
+  _gaussApprox(f, w, h, sigma);
+  final rnd = math.Random(7);
+  const levels = 10;
+  final step = 255 / (levels - 1);
+  for (var p = 0; p < w * h; p++) {
+    final grain = 0.94 + 0.06 * rnd.nextDouble();
+    final ink = _smooth01((mags[p] - 40) / 60);
+    final shade = grain * (1 - 0.35 * ink);
+    for (var c = 0; c < 3; c++) {
+      final i = p * 4 + c;
+      final q = (f[i] / step).round() * step;
+      final v = (f[i] * 0.6 + q * 0.4) * shade;
+      px[i] = v.round().clamp(0, 255);
+    }
+  }
+}
+
+/// Dark ink strokes on white paper, drawn where the Sobel gradient is strong.
+void _lineart(FilterJob j, double threshold) {
+  final px = j.bytes;
+  final mags = _sobelMag(_lumF(px), j.width, j.height);
+  for (var p = 0; p < mags.length; p++) {
+    final ink = _smooth01((mags[p] - threshold) / 32);
+    final v = (255 * (1 - ink)).round();
+    final o = p * 4;
+    px[o] = v;
+    px[o + 1] = v;
+    px[o + 2] = v;
+  }
+}
+
+/// Colour-to-alpha against white: converts whiteness into transparency and
+/// un-blends the remaining colour (GIMP-style), so a white background drops
+/// out while greys become translucent black.
+void _removeWhite(FilterJob j, double tol) {
+  final px = j.bytes;
+  for (var i = 0; i < px.length; i += 4) {
+    final r = px[i], g = px[i + 1], b = px[i + 2];
+    final a = (255 - math.min(r, math.min(g, b))) / 255;
+    if (a <= 0) {
+      px[i + 3] = 0;
+      continue;
+    }
+    final keep = _c01((a - tol) / (1 - tol));
+    if (keep <= 0) {
+      px[i + 3] = 0;
+      continue;
+    }
+    for (var c = 0; c < 3; c++) {
+      px[i + c] = ((px[i + c] - 255) / a + 255).round().clamp(0, 255);
+    }
+    px[i + 3] = (px[i + 3] * keep).round();
+  }
+}
+
+/// Red moves by (+dx, +dy), blue by (-dx, -dy), green stays put.
+void _channelShift(FilterJob j, int dx, int dy) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final src = Uint8List.fromList(px);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      final o = (y * w + x) * 4;
+      final rx = _cl(x - dx, w - 1), ry = _cl(y - dy, h - 1);
+      px[o] = src[(ry * w + rx) * 4];
+      final bx = _cl(x + dx, w - 1), by = _cl(y + dy, h - 1);
+      px[o + 2] = src[(by * w + bx) * 4 + 2];
+    }
+  }
+}
+
+void _solarize(FilterJob j, double t) {
+  final px = j.bytes;
+  for (var i = 0; i < px.length; i += 4) {
+    for (var c = 0; c < 3; c++) {
+      if (px[i + c] >= t) px[i + c] = 255 - px[i + c];
+    }
+  }
+}
+
+/// Per-channel stretch between the 0.5th and 99.5th percentiles.
+void _autoLevels(FilterJob j) {
+  final px = j.bytes;
+  final n = px.length >> 2;
+  if (n == 0) return;
+  final clipCount = n * 0.005;
+  for (var c = 0; c < 3; c++) {
+    final hist = List<int>.filled(256, 0);
+    for (var p = 0; p < n; p++) {
+      hist[px[p * 4 + c]]++;
+    }
+    var lo = 0, hi = 255, acc = 0;
+    for (var v = 0; v < 256; v++) {
+      acc += hist[v];
+      if (acc > clipCount) {
+        lo = v;
+        break;
+      }
+    }
+    acc = 0;
+    for (var v = 255; v >= 0; v--) {
+      acc += hist[v];
+      if (acc > clipCount) {
+        hi = v;
+        break;
+      }
+    }
+    if (hi <= lo) continue;
+    final scale = 255 / (hi - lo);
+    final lut = Uint8List(256);
+    for (var v = 0; v < 256; v++) {
+      lut[v] = ((v - lo) * scale).round().clamp(0, 255);
+    }
+    for (var p = 0; p < n; p++) {
+      px[p * 4 + c] = lut[px[p * 4 + c]];
+    }
+  }
+}
+
+/// Cartoon: smoothed colours, posterised to a few levels, with dark outlines
+/// along strong edges of the smoothed image.
+void _cartoon(FilterJob j, int levels, double edge) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final f = _toFloat(px);
+  _gaussApprox(f, w, h, 1.5);
+  final sl = Float32List(w * h);
+  for (var p = 0; p < w * h; p++) {
+    final i = p * 4;
+    sl[p] = 0.3 * f[i] + 0.59 * f[i + 1] + 0.11 * f[i + 2];
+  }
+  final mags = _sobelMag(sl, w, h);
+  final step = 255 / (levels - 1);
+  for (var p = 0; p < w * h; p++) {
+    final shade = 1 - _smooth01((mags[p] - 48) / 40) * edge;
+    for (var c = 0; c < 3; c++) {
+      final i = p * 4 + c;
+      final q = (f[i] / step).round() * step;
+      px[i] = (q * shade).round().clamp(0, 255);
+    }
+  }
+}
+
+/// Paper-white background with ink hatching: more diagonal and then
+/// orthogonal line layers are added as the area gets darker.
+void _crosshatch(FilterJob j, int s) {
+  final w = j.width, h = j.height, px = j.bytes;
+  final lum = _lumF(px);
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      final d = 1 - lum[y * w + x] / 255;
+      final ink = (d > 0.15 && (x + y) % s == 0) ||
+          (d > 0.35 && (x - y) % s == 0) ||
+          (d > 0.6 && x % s == 0) ||
+          (d > 0.8 && y % s == 0);
+      final v = ink ? 24 : 255;
+      final o = (y * w + x) * 4;
+      px[o] = v;
+      px[o + 1] = v;
+      px[o + 2] = v;
+    }
+  }
+}
+
+/// Ordered (4x4 Bayer) dither of luminance to [levels] grey steps.
+void _dither(FilterJob j, int levels) {
+  const bayer = <int>[0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  final w = j.width, h = j.height, px = j.bytes;
+  final lum = _lumF(px);
+  final top = levels - 1;
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++) {
+      final p = y * w + x;
+      final t = (bayer[(y & 3) * 4 + (x & 3)] + 0.5) / 16;
+      final q = (lum[p] / 255 * top + t).floor().clamp(0, top);
+      final v = (q * 255 / top).round();
+      final o = p * 4;
+      px[o] = v;
+      px[o + 1] = v;
+      px[o + 2] = v;
+    }
+  }
+}
+
 const List<String> kFilterNames = [
   'brightness',
   'contrast',
@@ -337,4 +892,23 @@ const List<String> kFilterNames = [
   'bloom',
   'posterize',
   'threshold',
+  'gaussian_blur',
+  'motion_blur',
+  'radial_blur',
+  'unsharp_mask',
+  'emboss',
+  'edge_detect',
+  'soft_glow',
+  'halftone',
+  'pixel_grid',
+  'oil_paint',
+  'watercolor',
+  'lineart',
+  'remove_white',
+  'channel_shift',
+  'solarize',
+  'auto_levels',
+  'cartoon',
+  'crosshatch',
+  'dither',
 ];

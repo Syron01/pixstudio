@@ -8,7 +8,7 @@ void main() {
   testWidgets('glass design system renders', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
-        theme: Px.theme(true),
+        theme: Px.theme(const PxAppearance()),
         home: LocaleScope(
           model: LocaleModel('en'),
           child: Scaffold(

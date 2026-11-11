@@ -1,21 +1,59 @@
+import 'dart:ui';
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../ui/theme.dart';
 
 class SettingsController extends ChangeNotifier {
   SettingsController() {
     _load();
   }
 
-  bool dark = true;
+  static const double defaultCornerRadius = 22;
+  static const double defaultUiScale = 1.0;
+
+  String themeId = 'dark';
+  Color? accent;
+  double cornerRadius = defaultCornerRadius;
+  double uiScale = defaultUiScale;
+  PxDensity density = PxDensity.comfortable;
+  bool glassBlur = true;
+
   String locale = 'en';
   bool gridDefault = false;
   bool timelapseDefault = true;
   bool pressureDefault = true;
   int undoBudgetMB = 768;
 
+  /// Whether the active theme is a dark one (kept for existing callers).
+  bool get dark => PxThemes.byId(themeId).isDark;
+
+  PxAppearance get appearance => PxAppearance(
+    themeId: themeId,
+    accent: accent,
+    cornerRadius: cornerRadius,
+    glass: glassBlur,
+    uiScale: uiScale,
+    density: density,
+  );
+
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
-    dark = p.getBool('dark') ?? true;
+    // Older builds stored only a dark/light flag; map it to a theme.
+    themeId =
+        p.getString('themeId') ??
+        ((p.getBool('dark') ?? true) ? 'dark' : 'light');
+    if (!PxThemes.all.any((t) => t.id == themeId)) themeId = 'dark';
+    final accentValue = p.getInt('accent');
+    accent = accentValue == null ? null : Color(accentValue);
+    cornerRadius = p.getDouble('cornerRadius') ?? defaultCornerRadius;
+    uiScale = p.getDouble('uiScale') ?? defaultUiScale;
+    final densityIndex = p.getInt('density') ?? PxDensity.comfortable.index;
+    density =
+        PxDensity.values[densityIndex.clamp(0, PxDensity.values.length - 1)];
+    glassBlur = p.getBool('glassBlur') ?? true;
+
     locale = p.getString('locale') ?? 'en';
     gridDefault = p.getBool('grid') ?? false;
     timelapseDefault = p.getBool('timelapse') ?? true;
@@ -28,8 +66,12 @@ class SettingsController extends ChangeNotifier {
     final p = await SharedPreferences.getInstance();
     switch (key) {
       case 'dark':
-        dark = value as bool;
-        await p.setBool(key, dark);
+        // Legacy toggle: switch between the default dark and light themes.
+        themeId = (value as bool) ? 'dark' : 'light';
+        await p.setString('themeId', themeId);
+      case 'themeId':
+        themeId = value as String;
+        await p.setString(key, themeId);
       case 'locale':
         locale = value as String;
         await p.setString(key, locale);
@@ -45,7 +87,51 @@ class SettingsController extends ChangeNotifier {
       case 'undoBudget':
         undoBudgetMB = value as int;
         await p.setInt(key, undoBudgetMB);
+      case 'cornerRadius':
+        cornerRadius = (value as num).toDouble();
+        await p.setDouble(key, cornerRadius);
+      case 'uiScale':
+        uiScale = (value as num).toDouble();
+        await p.setDouble(key, uiScale);
+      case 'density':
+        density = value as PxDensity;
+        await p.setInt(key, density.index);
+      case 'glassBlur':
+        glassBlur = value as bool;
+        await p.setBool(key, glassBlur);
     }
+    notifyListeners();
+  }
+
+  /// Sets the accent override, or clears it when [color] is null.
+  Future<void> setAccent(Color? color) async {
+    final p = await SharedPreferences.getInstance();
+    accent = color;
+    if (color == null) {
+      await p.remove('accent');
+    } else {
+      await p.setInt('accent', color.toARGB32());
+    }
+    notifyListeners();
+  }
+
+  /// Restores every appearance option to its default.
+  Future<void> resetAppearance() async {
+    final p = await SharedPreferences.getInstance();
+    themeId = 'dark';
+    accent = null;
+    cornerRadius = defaultCornerRadius;
+    uiScale = defaultUiScale;
+    density = PxDensity.comfortable;
+    glassBlur = true;
+    await Future.wait([
+      p.setString('themeId', themeId),
+      p.remove('accent'),
+      p.setDouble('cornerRadius', cornerRadius),
+      p.setDouble('uiScale', uiScale),
+      p.setInt('density', density.index),
+      p.setBool('glassBlur', glassBlur),
+    ]);
     notifyListeners();
   }
 }

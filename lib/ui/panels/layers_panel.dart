@@ -67,7 +67,18 @@ class _LayersPanelState extends State<LayersPanel> {
       PixBlend.saturation => 'Saturation',
       PixBlend.color => 'Color',
       PixBlend.luminosity => 'Luminosity',
-      PixBlend.add => 'Add',
+      PixBlend.add => 'Linear Dodge (Add)',
+      PixBlend.linearBurn => 'Linear Burn',
+      PixBlend.darkerColor => 'Darker Color',
+      PixBlend.lighterColor => 'Lighter Color',
+      PixBlend.vividLight => 'Vivid Light',
+      PixBlend.linearLight => 'Linear Light',
+      PixBlend.pinLight => 'Pin Light',
+      PixBlend.hardMix => 'Hard Mix',
+      PixBlend.subtract => 'Subtract',
+      PixBlend.divide => 'Divide',
+      PixBlend.dissolve => 'Dissolve',
+      PixBlend.behind => 'Behind',
     };
     return tr(context, en);
   }
