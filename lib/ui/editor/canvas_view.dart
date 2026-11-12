@@ -46,7 +46,6 @@ class _CanvasViewState extends State<CanvasView>
   int _gestureTap = 0;
   bool _tapMoved = false;
   DateTime _tapStart = DateTime.now();
-  bool _strokeMoved = false;
 
   EditorController get c => widget.c;
 
@@ -54,7 +53,9 @@ class _CanvasViewState extends State<CanvasView>
   void initState() {
     super.initState();
     _ants = createTicker((_) {
-      if (c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty) {
+      if (c.selection != null ||
+          c.liveSelect != null ||
+          c.liveLasso.isNotEmpty) {
         setState(() => _antPhase++);
       }
     });
@@ -77,7 +78,11 @@ class _CanvasViewState extends State<CanvasView>
       }
     }
     final img = await decodeImageFromPixels(
-        px, 32, 32, ui.PixelFormat.rgba8888);
+      px,
+      32,
+      32,
+      ui.PixelFormat.rgba8888,
+    );
     if (mounted) setState(() => _checker = img);
   }
 
@@ -128,7 +133,9 @@ class _CanvasViewState extends State<CanvasView>
     final frame = c.doc.frames[frameIndex];
     final comp = Raster(c.doc.width, c.doc.height);
     for (final l in frame.layers) {
-      if (l.visible) comp.composite(l.raster, opacity: l.opacity, mode: l.blend);
+      if (l.visible) {
+        comp.composite(l.raster, opacity: l.opacity, mode: l.blend);
+      }
     }
     comp.toUiImage().then((img) {
       _onion[frameIndex] = img;
@@ -141,7 +148,9 @@ class _CanvasViewState extends State<CanvasView>
     _pointers[e.pointer] = e.localPosition;
     if (_pointers.length == 1) {
       final canvas = c.screenToCanvas(e.localPosition);
-      if (c.tool == ToolType.hand || _spaceDown || e.buttons == kSecondaryButton) {
+      if (c.tool == ToolType.hand ||
+          _spaceDown ||
+          e.buttons == kSecondaryButton) {
         _navigating = true;
         _lastCenter = e.localPosition;
       } else {
@@ -150,8 +159,10 @@ class _CanvasViewState extends State<CanvasView>
       }
     } else if (_pointers.length == 2) {
       if (_drawing) {
+        // A second finger turns the gesture into navigation: drop the
+        // in-progress stroke so no half-applied preview stays behind.
         _drawing = false;
-        if (!_strokeMoved) c.cancelStroke();
+        c.cancelStroke();
       }
       _navigating = true;
       _gestureTap = 2;
@@ -181,8 +192,7 @@ class _CanvasViewState extends State<CanvasView>
       final center = (pts[0] + pts[1]) / 2;
       final dist = (pts[0] - pts[1]).distance;
       final angle = math.atan2(pts[0].dy - pts[1].dy, pts[0].dx - pts[1].dx);
-      if ((center - _lastCenter).distance > 6 ||
-          (dist - _lastDist).abs() > 6) {
+      if ((center - _lastCenter).distance > 6 || (dist - _lastDist).abs() > 6) {
         _tapMoved = true;
       }
       c.pan += center - _lastCenter;
@@ -197,7 +207,6 @@ class _CanvasViewState extends State<CanvasView>
       _lastCenter = e.localPosition;
       c.notify();
     } else if (_drawing) {
-      _strokeMoved = true;
       c.pointerMove(c.screenToCanvas(e.localPosition), _pressure(e));
     }
   }
@@ -215,7 +224,6 @@ class _CanvasViewState extends State<CanvasView>
         if (_gestureTap == 3) c.redoAction();
       }
       _gestureTap = 0;
-      _strokeMoved = false;
       _navigating = false;
     } else if (_pointers.length == 1) {
       _lastCenter = _pointers.values.first;
@@ -231,7 +239,6 @@ class _CanvasViewState extends State<CanvasView>
         c.cancelStroke();
       }
       _gestureTap = 0;
-      _strokeMoved = false;
       _navigating = false;
     } else if (_pointers.length == 1) {
       _lastCenter = _pointers.values.first;
@@ -252,30 +259,32 @@ class _CanvasViewState extends State<CanvasView>
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    return LayoutBuilder(builder: (context, constraints) {
-      c.viewport = constraints.biggest;
-      return Listener(
-        onPointerDown: _down,
-        onPointerMove: _move,
-        onPointerUp: _up,
-        onPointerCancel: _cancel,
-        onPointerSignal: _signal,
-        behavior: HitTestBehavior.opaque,
-        child: CustomPaint(
-          painter: _CanvasPainter(
-            c: c,
-            tokens: t,
-            layerImage: _layerImage,
-            spriteImage: _spriteImage,
-            onionImage: _onionImage,
-            checker: _checker,
-            antPhase: _antPhase,
-            tick: c.tick,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        c.viewport = constraints.biggest;
+        return Listener(
+          onPointerDown: _down,
+          onPointerMove: _move,
+          onPointerUp: _up,
+          onPointerCancel: _cancel,
+          onPointerSignal: _signal,
+          behavior: HitTestBehavior.opaque,
+          child: CustomPaint(
+            painter: _CanvasPainter(
+              c: c,
+              tokens: t,
+              layerImage: _layerImage,
+              spriteImage: _spriteImage,
+              onionImage: _onionImage,
+              checker: _checker,
+              antPhase: _antPhase,
+              tick: c.tick,
+            ),
+            size: Size.infinite,
           ),
-          size: Size.infinite,
-        ),
-      );
-    });
+        );
+      },
+    );
   }
 }
 
@@ -309,7 +318,12 @@ class _CanvasPainter extends CustomPainter {
     canvas.scale(c.zoom);
     if (c.mirror) canvas.scale(-1, 1);
     canvas.translate(-c.doc.width / 2, -c.doc.height / 2);
-    final bounds = Rect.fromLTWH(0, 0, c.doc.width.toDouble(), c.doc.height.toDouble());
+    final bounds = Rect.fromLTWH(
+      0,
+      0,
+      c.doc.width.toDouble(),
+      c.doc.height.toDouble(),
+    );
 
     canvas.save();
     canvas.clipRect(bounds);
@@ -321,11 +335,12 @@ class _CanvasPainter extends CustomPainter {
         final img = onionImage(prev);
         if (img != null) {
           canvas.drawImage(
-              img,
-              Offset.zero,
-              Paint()
-                ..color = const Color(0x50E4573D)
-                ..blendMode = ui.BlendMode.modulate);
+            img,
+            Offset.zero,
+            Paint()
+              ..color = const Color(0x50E4573D)
+              ..blendMode = ui.BlendMode.modulate,
+          );
         }
       }
     }
@@ -344,18 +359,34 @@ class _CanvasPainter extends CustomPainter {
       if (c.transforming && i == c.doc.frame.activeIndex) {
         final src = c.transformSource;
         if (src != null) {
-          final simg = layerImage(PaintLayer(id: '__tf', name: '', raster: src));
+          final simg = layerImage(
+            PaintLayer(id: '__tf', name: '', raster: src),
+          );
           if (simg != null) {
             canvas.save();
             final b = c.transformBounds;
             final a = c.transform;
             canvas.translate(b.left, b.top);
-            canvas.transform(Float64List.fromList([
-              a.a, a.c, 0, 0,
-              a.b, a.d, 0, 0,
-              0, 0, 1, 0,
-              a.tx, a.ty, 0, 1,
-            ]));
+            canvas.transform(
+              Float64List.fromList([
+                a.a,
+                a.c,
+                0,
+                0,
+                a.b,
+                a.d,
+                0,
+                0,
+                0,
+                0,
+                1,
+                0,
+                a.tx,
+                a.ty,
+                0,
+                1,
+              ]),
+            );
             canvas.drawImage(simg, Offset.zero, paint);
             canvas.restore();
           }
@@ -367,8 +398,11 @@ class _CanvasPainter extends CustomPainter {
         if (below != null) {
           canvas.saveLayer(bounds, Paint());
           canvas.drawImage(img, Offset.zero, paint);
-          canvas.drawImage(below, Offset.zero,
-              Paint()..blendMode = ui.BlendMode.dstIn);
+          canvas.drawImage(
+            below,
+            Offset.zero,
+            Paint()..blendMode = ui.BlendMode.dstIn,
+          );
           canvas.restore();
           continue;
         }
@@ -394,19 +428,18 @@ class _CanvasPainter extends CustomPainter {
         } else if (live.smudge > 0 || live.blurAmount > 0) {
           paint
             ..blendMode = ui.BlendMode.srcOver
-            ..color = Color.fromARGB(
-                (d.opacity * 60).round(), d.r, d.g, d.b);
+            ..color = Color.fromARGB((d.opacity * 60).round(), d.r, d.g, d.b);
         } else {
           paint
             ..blendMode = ui.BlendMode.modulate
-            ..color = Color.fromARGB(
-                (d.opacity * 255).round(), d.r, d.g, d.b);
+            ..color = Color.fromARGB((d.opacity * 255).round(), d.r, d.g, d.b);
         }
         canvas.drawImageRect(
-            img,
-            Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-            rect,
-            paint);
+          img,
+          Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+          rect,
+          paint,
+        );
         canvas.restore();
       }
     }
@@ -418,21 +451,27 @@ class _CanvasPainter extends CustomPainter {
     canvas.restore();
 
     canvas.drawRect(
-        bounds,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1 / c.zoom
-          ..color = tokens.panelBorder);
+      bounds,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1 / c.zoom
+        ..color = tokens.panelBorder,
+    );
     canvas.restore();
   }
 
   void _drawChecker(Canvas canvas, Rect bounds) {
     if (checker != null) {
       canvas.drawRect(
-          bounds,
-          Paint()
-            ..shader = ui.ImageShader(checker!, ui.TileMode.repeated,
-                ui.TileMode.repeated, Matrix4.identity().storage));
+        bounds,
+        Paint()
+          ..shader = ui.ImageShader(
+            checker!,
+            ui.TileMode.repeated,
+            ui.TileMode.repeated,
+            Matrix4.identity().storage,
+          ),
+      );
     } else {
       canvas.drawRect(bounds, Paint()..color = Colors.white);
     }
@@ -459,7 +498,11 @@ class _CanvasPainter extends CustomPainter {
     for (var k = 0; k < c.symmetryAxes; k++) {
       final a = math.pi * k / c.symmetryAxes;
       final dx = math.cos(a) * bounds.width, dy = math.sin(a) * bounds.height;
-      canvas.drawLine(Offset(cx - dx, cy - dy), Offset(cx + dx, cy + dy), paint);
+      canvas.drawLine(
+        Offset(cx - dx, cy - dy),
+        Offset(cx + dx, cy + dy),
+        paint,
+      );
     }
   }
 
@@ -479,8 +522,7 @@ class _CanvasPainter extends CustomPainter {
       canvas.drawRect(c.liveSelect!, lineWhite);
     }
     if (c.liveLasso.length > 1) {
-      final path = Path()
-        ..moveTo(c.liveLasso.first.dx, c.liveLasso.first.dy);
+      final path = Path()..moveTo(c.liveLasso.first.dx, c.liveLasso.first.dy);
       for (final p in c.liveLasso.skip(1)) {
         path.lineTo(p.dx, p.dy);
       }
@@ -491,7 +533,9 @@ class _CanvasPainter extends CustomPainter {
       for (final p in c.selectionBoundary) {
         final on = ((p.dx + p.dy + phase) ~/ 4) % 2 == 0;
         canvas.drawRect(
-            Rect.fromLTWH(p.dx, p.dy, 1, 1), on ? fillWhite : fillBlack);
+          Rect.fromLTWH(p.dx, p.dy, 1, 1),
+          on ? fillWhite : fillBlack,
+        );
       }
     }
   }

@@ -10,6 +10,124 @@ import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
 
+/// Blend modes grouped the way designers scan them. Every [PixBlend] value
+/// appears exactly once (1 + 5 + 5 + 7 + 4 + 4 + 2 = 28).
+const List<(String, List<PixBlend>)> _blendGroups = [
+  ('Normal', [PixBlend.normal]),
+  (
+    'Darken',
+    [
+      PixBlend.darken,
+      PixBlend.multiply,
+      PixBlend.colorBurn,
+      PixBlend.linearBurn,
+      PixBlend.darkerColor,
+    ]
+  ),
+  (
+    'Lighten',
+    [
+      PixBlend.lighten,
+      PixBlend.screen,
+      PixBlend.colorDodge,
+      PixBlend.add,
+      PixBlend.lighterColor,
+    ]
+  ),
+  (
+    'Contrast',
+    [
+      PixBlend.overlay,
+      PixBlend.softLight,
+      PixBlend.hardLight,
+      PixBlend.vividLight,
+      PixBlend.linearLight,
+      PixBlend.pinLight,
+      PixBlend.hardMix,
+    ]
+  ),
+  (
+    'Inversion',
+    [
+      PixBlend.difference,
+      PixBlend.exclusion,
+      PixBlend.subtract,
+      PixBlend.divide,
+    ]
+  ),
+  (
+    'Color',
+    [
+      PixBlend.hue,
+      PixBlend.saturation,
+      PixBlend.color,
+      PixBlend.luminosity,
+    ]
+  ),
+  ('Other', [PixBlend.dissolve, PixBlend.behind]),
+];
+
+const double _rowExtent = 58;
+
+/// Rename dialog body. It owns its controller so the controller outlives the
+/// dialog's exit animation (disposing it in the caller races the rebuild).
+class _RenameBody extends StatefulWidget {
+  const _RenameBody({required this.initial});
+
+  final String initial;
+
+  @override
+  State<_RenameBody> createState() => _RenameBodyState();
+}
+
+class _RenameBodyState extends State<_RenameBody> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(tr(context, 'Rename'),
+            style: Px.display(context, 16, weight: FontWeight.w600)),
+        const SizedBox(height: 12),
+        PxField(
+          controller: _ctrl,
+          hint: tr(context, 'Name'),
+          autofocus: true,
+          onSubmitted: (v) => Navigator.pop(context, v),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            PxPill(
+              label: tr(context, 'Cancel'),
+              filled: false,
+              small: true,
+              onTap: () => Navigator.pop(context),
+            ),
+            const SizedBox(width: 8),
+            PxPill(
+              label: tr(context, 'Apply'),
+              small: true,
+              onTap: () => Navigator.pop(context, _ctrl.text),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class LayersPanel extends StatefulWidget {
   const LayersPanel({super.key, required this.c});
 
@@ -83,52 +201,20 @@ class _LayersPanelState extends State<LayersPanel> {
     return tr(context, en);
   }
 
+  String _groupName(BuildContext context, String en) => tr(context, en);
+
+  // ---------- actions ----------
+
   Future<void> _rename(int realIndex) async {
     final c = widget.c;
     c.setActiveLayer(realIndex);
-    final ctrl = TextEditingController(text: c.doc.activeLayer.name);
     final result = await showPxDialog<String>(
       context,
-      Builder(builder: (ctx) {
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(tr(ctx, 'Rename'),
-                style: Px.display(ctx, 16, weight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            PxField(
-              controller: ctrl,
-              hint: tr(ctx, 'Name'),
-              autofocus: true,
-              onSubmitted: (v) => Navigator.pop(ctx, v),
-            ),
-            const SizedBox(height: 12),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
-              children: [
-                PxPill(
-                  label: tr(ctx, 'Cancel'),
-                  filled: false,
-                  small: true,
-                  onTap: () => Navigator.pop(ctx),
-                ),
-                const SizedBox(width: 8),
-                PxPill(
-                  label: tr(ctx, 'Apply'),
-                  small: true,
-                  onTap: () => Navigator.pop(ctx, ctrl.text),
-                ),
-              ],
-            ),
-          ],
-        );
-      }),
+      _RenameBody(initial: c.doc.activeLayer.name),
     );
-    ctrl.dispose();
     if (!mounted || result == null) return;
     final name = result.trim();
-    if (name.isNotEmpty) c.renameLayer(name);
+    if (name.isNotEmpty) widget.c.renameLayer(name);
   }
 
   Future<void> _pickBlend() async {
@@ -144,42 +230,57 @@ class _LayersPanelState extends State<LayersPanel> {
           children: [
             Text(tr(ctx, 'Blend mode'),
                 style: Px.display(ctx, 16, weight: FontWeight.w600)),
-            const SizedBox(height: 10),
+            const SizedBox(height: 8),
             ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 380),
+              constraints: BoxConstraints(
+                maxHeight: math.min(
+                    440, MediaQuery.sizeOf(ctx).height * 0.6),
+              ),
               child: ListView(
                 shrinkWrap: true,
                 padding: EdgeInsets.zero,
                 children: [
-                  for (final m in PixBlend.values)
-                    Material(
-                      color: Colors.transparent,
-                      borderRadius: BorderRadius.circular(14),
-                      child: InkWell(
-                        borderRadius: BorderRadius.circular(14),
-                        onTap: () => Navigator.pop(ctx, m),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _blendName(ctx, m),
-                                  style: Px.body(ctx, 13,
-                                      weight: m == current
-                                          ? FontWeight.w700
-                                          : FontWeight.w400,
-                                      color: m == current ? t.accent : t.text),
+                  for (final (group, modes) in _blendGroups) ...[
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                      child: Text(
+                        _groupName(ctx, group).toUpperCase(),
+                        style: Px.body(ctx, 10,
+                            weight: FontWeight.w700, color: t.muted),
+                      ),
+                    ),
+                    for (final m in modes)
+                      Material(
+                        color: Colors.transparent,
+                        borderRadius: BorderRadius.circular(12),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => Navigator.pop(ctx, m),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 12, vertical: 9),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    _blendName(ctx, m),
+                                    style: Px.body(ctx, 13,
+                                        weight: m == current
+                                            ? FontWeight.w700
+                                            : FontWeight.w400,
+                                        color: m == current
+                                            ? t.accent
+                                            : t.text),
+                                  ),
                                 ),
-                              ),
-                              if (m == current)
-                                Icon(Icons.check, size: 16, color: t.accent),
-                            ],
+                                if (m == current)
+                                  Icon(Icons.check, size: 16, color: t.accent),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
+                  ],
                 ],
               ),
             ),
@@ -190,6 +291,128 @@ class _LayersPanelState extends State<LayersPanel> {
     if (!mounted || picked == null) return;
     c.updateLayerProps((l) => l.blend = picked);
   }
+
+  Future<void> _addMenu() async {
+    final choice = await showPxSheet<String>(
+      context,
+      Builder(builder: (ctx) {
+        final t = Px.of(ctx);
+        Widget row(IconData icon, String label, String value) {
+          return Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => Navigator.pop(ctx, value),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: t.text),
+                    const SizedBox(width: 12),
+                    Text(label, style: Px.body(ctx, 14, weight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(tr(ctx, 'Add layer'),
+                style: Px.display(ctx, 16, weight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            row(Icons.add_box_outlined, tr(ctx, 'New layer'), 'new'),
+            row(Icons.copy_all, tr(ctx, 'Duplicate layer'), 'duplicate'),
+          ],
+        );
+      }),
+      maxWidth: 340,
+    );
+    if (!mounted) return;
+    if (choice == 'new') widget.c.addLayer();
+    if (choice == 'duplicate') widget.c.duplicateLayer();
+  }
+
+  Future<bool> _confirm(String title, String body, String action) async {
+    final ok = await showPxDialog<bool>(
+      context,
+      Builder(builder: (ctx) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(title,
+                style: Px.display(ctx, 16, weight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            Text(body, style: Px.body(ctx, 13, color: Px.of(ctx).muted)),
+            const SizedBox(height: 14),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                PxPill(
+                  label: tr(ctx, 'Cancel'),
+                  filled: false,
+                  small: true,
+                  onTap: () => Navigator.pop(ctx, false),
+                ),
+                const SizedBox(width: 8),
+                PxPill(
+                  label: action,
+                  small: true,
+                  onTap: () => Navigator.pop(ctx, true),
+                ),
+              ],
+            ),
+          ],
+        );
+      }),
+      maxWidth: 380,
+    );
+    return ok ?? false;
+  }
+
+  Future<void> _deleteActive() async {
+    final c = widget.c;
+    if (c.doc.layers.length <= 1) {
+      c.toast(tr(context, 'Keep at least one layer'));
+      return;
+    }
+    final name = c.doc.activeLayer.name;
+    final ok = await _confirm(
+      tr(context, 'Delete layer?'),
+      '"$name" ${tr(context, 'will be removed. You can undo this.')}',
+      tr(context, 'Delete'),
+    );
+    if (!ok || !mounted) return;
+    c.deleteLayer();
+  }
+
+  Future<void> _clearActive() async {
+    final c = widget.c;
+    final layer = c.doc.activeLayer;
+    if (layer.locked) {
+      c.toast(tr(context, 'Layer is locked'));
+      return;
+    }
+    final ok = await _confirm(
+      tr(context, 'Clear layer?'),
+      '"${layer.name}" ${tr(context, 'will become transparent. You can undo this.')}',
+      tr(context, 'Clear'),
+    );
+    if (!ok || !mounted) return;
+    // Snapshot the pixels first so undo restores them, then wipe the layer.
+    c.undo.push(UndoStack.capture(c.doc, changedLayers: [layer.id]));
+    layer.raster.bytes.fillRange(0, layer.raster.bytes.length, 0);
+    layer.bump();
+    c.notify();
+  }
+
+  // ---------- widgets ----------
 
   Widget _header(BuildContext context, PxTokens t, int count) {
     return Row(
@@ -211,10 +434,10 @@ class _LayersPanelState extends State<LayersPanel> {
         const Spacer(),
         GlassCircle(
           icon: Icons.add,
-          size: 38,
+          size: 36,
           iconSize: 18,
           tooltip: tr(context, 'Add layer'),
-          onTap: widget.c.addLayer,
+          onTap: _addMenu,
         ),
       ],
     );
@@ -224,10 +447,10 @@ class _LayersPanelState extends State<LayersPanel> {
     return Opacity(
       opacity: l.visible ? 1 : 0.4,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(8),
         child: SizedBox(
-          width: 44,
-          height: 44,
+          width: 40,
+          height: 40,
           child: ColoredBox(
             color: t.canvasBg,
             child: FutureBuilder<ui.Image>(
@@ -236,7 +459,7 @@ class _LayersPanelState extends State<LayersPanel> {
                 final img = snap.data;
                 if (img == null) return const SizedBox.shrink();
                 return RawImage(
-                    image: img, width: 44, height: 44, fit: BoxFit.contain);
+                    image: img, width: 40, height: 40, fit: BoxFit.contain);
               },
             ),
           ),
@@ -245,189 +468,221 @@ class _LayersPanelState extends State<LayersPanel> {
     );
   }
 
+  Widget _stateIcon(IconData icon, PxTokens t) =>
+      Padding(
+        padding: const EdgeInsets.only(right: 4),
+        child: Icon(icon, size: 11, color: t.muted),
+      );
+
   Widget _row(BuildContext context, PxTokens t, PaintLayer l, int displayIndex,
       int realIndex) {
     final c = widget.c;
     final active = c.doc.frame.activeIndex == realIndex;
+    final pct = '${(l.opacity * 100).round()}%';
+    final subtitle = l.blend == PixBlend.normal
+        ? pct
+        : '${_blendName(context, l.blend)} · $pct';
     return Padding(
       key: ObjectKey(l),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(18),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(18),
-          onTap: () => c.setActiveLayer(realIndex),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-            decoration: BoxDecoration(
-              color: active
-                  ? t.accent.withValues(alpha: 0.08)
-                  : Colors.transparent,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(
-                  color: active ? t.accent : Colors.transparent, width: 1.2),
-            ),
-            child: Row(
-              children: [
-                ReorderableDragStartListener(
-                  index: displayIndex,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.grab,
+      padding: const EdgeInsets.only(bottom: 6),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => c.setActiveLayer(realIndex),
+        onDoubleTap: () => _rename(realIndex),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          padding: const EdgeInsets.fromLTRB(4, 6, 6, 6),
+          decoration: BoxDecoration(
+            color: active ? t.accent.withValues(alpha: 0.08) : t.panel,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+                color: active ? t.accent : t.panelBorder,
+                width: active ? 1.4 : 1),
+          ),
+          child: Row(
+            children: [
+              ReorderableDragStartListener(
+                index: displayIndex,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: Icon(Icons.drag_indicator, size: 18, color: t.muted),
                   ),
                 ),
-                const SizedBox(width: 4),
-                _thumbWidget(l, t),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Tooltip(
-                    message: tr(context, 'Rename'),
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: () => _rename(realIndex),
-                      child: Text(
-                        l.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Px.body(context, 13,
-                            weight: active ? FontWeight.w700 : FontWeight.w500),
-                      ),
+              ),
+              _thumbWidget(l, t),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      l.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, 13,
+                          weight: active ? FontWeight.w700 : FontWeight.w500),
                     ),
-                  ),
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        if (l.clipped) _stateIcon(Icons.subdirectory_arrow_right, t),
+                        if (l.alphaLock) _stateIcon(Icons.opacity, t),
+                        if (l.locked) _stateIcon(Icons.lock, t),
+                        Expanded(
+                          child: Text(
+                            subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Px.body(context, 10, color: t.muted),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
-                GlassCircle(
-                  icon: l.visible
-                      ? Icons.visibility_outlined
-                      : Icons.visibility_off_outlined,
-                  size: 30,
-                  iconSize: 15,
-                  color: l.visible ? null : t.muted,
-                  tooltip: tr(context, 'Visible'),
-                  onTap: () {
-                    c.setActiveLayer(realIndex);
-                    c.updateLayerProps((x) => x.visible = !x.visible);
-                  },
-                ),
-                const SizedBox(width: 4),
-                GlassCircle(
-                  icon: l.locked ? Icons.lock : Icons.lock_open,
-                  size: 30,
-                  iconSize: 15,
-                  selected: l.locked,
-                  tooltip: tr(context, 'Lock'),
-                  onTap: () {
-                    c.setActiveLayer(realIndex);
-                    c.updateLayerProps((x) => x.locked = !x.locked);
-                  },
-                ),
-              ],
-            ),
+              ),
+              GlassCircle(
+                icon: l.visible
+                    ? Icons.visibility_outlined
+                    : Icons.visibility_off_outlined,
+                size: 30,
+                iconSize: 15,
+                color: l.visible ? null : t.muted,
+                tooltip: tr(context, 'Visible'),
+                onTap: () {
+                  c.setActiveLayer(realIndex);
+                  c.updateLayerProps((x) => x.visible = !x.visible);
+                },
+              ),
+              const SizedBox(width: 4),
+              GlassCircle(
+                icon: l.locked ? Icons.lock : Icons.lock_open,
+                size: 30,
+                iconSize: 15,
+                selected: l.locked,
+                tooltip: tr(context, 'Lock'),
+                onTap: () {
+                  c.setActiveLayer(realIndex);
+                  c.updateLayerProps((x) => x.locked = !x.locked);
+                },
+              ),
+            ],
           ),
         ),
       ),
     );
   }
 
-  Widget _chip(BuildContext context, String label, IconData icon, bool selected,
-      VoidCallback onTap) {
+  Widget _toggle(BuildContext context, String label, IconData icon,
+      bool selected, VoidCallback onTap) {
     return PxPill(
         label: label, icon: icon, small: true, selected: selected, onTap: onTap);
+  }
+
+  Widget _actionButton(BuildContext context, PxTokens t, IconData icon,
+      String tip, VoidCallback? onTap,
+      {Color? color}) {
+    final enabled = onTap != null;
+    return GlassCircle(
+      icon: icon,
+      size: 38,
+      iconSize: 17,
+      tooltip: tip,
+      color: enabled ? color : t.muted.withValues(alpha: 0.45),
+      onTap: onTap,
+    );
   }
 
   Widget _controls(BuildContext context, PxTokens t) {
     final c = widget.c;
     final active = c.doc.activeLayer;
     final index = c.doc.frame.activeIndex;
+    final count = c.doc.layers.length;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 10),
+        const SizedBox(height: 12),
+        Divider(height: 1, color: t.panelBorder),
+        const SizedBox(height: 12),
         Text(
           active.name,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: Px.body(context, 11, color: t.muted),
+          style: Px.body(context, 12, weight: FontWeight.w700),
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         PxSlider(
           value: active.opacity,
           min: 0,
           max: 1,
           label: tr(context, 'Opacity'),
           format: (v) => '${(v * 100).round()}%',
-          onChanged: (v) => c.updateLayerProps((l) => l.opacity = v),
+          onChanged: (v) {
+            if ((v - active.opacity).abs() < 0.005) return;
+            c.updateLayerProps((l) => l.opacity = v);
+          },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         Align(
           alignment: Alignment.centerLeft,
-          child: Tooltip(
-            message: tr(context, 'Blend mode'),
-            child: PxPill(
-              label: _blendName(context, active.blend),
-              icon: Icons.gradient,
-              filled: false,
-              small: true,
-              onTap: _pickBlend,
-            ),
+          child: PxPill(
+            label: _blendName(context, active.blend),
+            icon: Icons.gradient,
+            filled: false,
+            small: true,
+            onTap: _pickBlend,
           ),
         ),
         const SizedBox(height: 10),
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: 6,
+          runSpacing: 6,
           children: [
-            _chip(
+            _toggle(
                 context,
-                tr(context, 'Alpha lock'),
-                Icons.opacity,
-                active.alphaLock,
-                () => c.updateLayerProps((l) => l.alphaLock = !l.alphaLock)),
-            _chip(
-                context,
-                tr(context, 'Clipping'),
-                Icons.layers_outlined,
-                active.clipped,
-                () => c.updateLayerProps((l) => l.clipped = !l.clipped)),
-            _chip(
+                tr(context, 'Visible'),
+                active.visible ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+                active.visible,
+                () => c.updateLayerProps((l) => l.visible = !l.visible)),
+            _toggle(
                 context,
                 tr(context, 'Lock'),
                 active.locked ? Icons.lock : Icons.lock_open,
                 active.locked,
                 () => c.updateLayerProps((l) => l.locked = !l.locked)),
+            _toggle(
+                context,
+                tr(context, 'Alpha lock'),
+                Icons.opacity,
+                active.alphaLock,
+                () => c.updateLayerProps((l) => l.alphaLock = !l.alphaLock)),
+            _toggle(
+                context,
+                tr(context, 'Clipping'),
+                Icons.subdirectory_arrow_right,
+                active.clipped,
+                () => c.updateLayerProps((l) => l.clipped = !l.clipped)),
           ],
         ),
         const SizedBox(height: 12),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
-            GlassCircle(
-              icon: Icons.copy_all,
-              size: 40,
-              iconSize: 18,
-              tooltip: tr(context, 'Duplicate'),
-              onTap: c.duplicateLayer,
-            ),
-            const SizedBox(width: 10),
-            GlassCircle(
-              icon: Icons.merge_type,
-              size: 40,
-              iconSize: 18,
-              tooltip: tr(context, 'Merge down'),
-              onTap: index > 0 ? c.mergeDown : null,
-            ),
-            const SizedBox(width: 10),
-            GlassCircle(
-              icon: Icons.delete_outline,
-              size: 40,
-              iconSize: 18,
-              color: t.danger,
-              tooltip: tr(context, 'Delete'),
-              onTap: c.doc.layers.length > 1 ? c.deleteLayer : null,
-            ),
+            _actionButton(context, t, Icons.copy_all, tr(context, 'Duplicate'),
+                c.duplicateLayer),
+            _actionButton(context, t, Icons.merge_type,
+                tr(context, 'Merge down'), index > 0 ? c.mergeDown : null),
+            _actionButton(context, t, Icons.layers_clear_outlined,
+                tr(context, 'Clear'), _clearActive),
+            _actionButton(context, t, Icons.delete_outline,
+                tr(context, 'Delete'), count > 1 ? _deleteActive : null,
+                color: t.danger),
           ],
         ),
       ],
@@ -442,50 +697,43 @@ class _LayersPanelState extends State<LayersPanel> {
         final t = Px.of(context);
         final c = widget.c;
         final layers = c.doc.layers;
+        final compact = MediaQuery.sizeOf(context).width < 600;
         return LayoutBuilder(builder: (context, box) {
-          final compact = MediaQuery.sizeOf(context).width < 600 ||
-              !box.maxHeight.isFinite;
-          final list = ReorderableListView.builder(
-            shrinkWrap: compact,
-            physics: compact ? const NeverScrollableScrollPhysics() : null,
-            buildDefaultDragHandles: false,
-            padding: const EdgeInsets.only(top: 10, bottom: 4),
-            itemCount: layers.length,
-            onReorderItem: (oldI, newI) {
-              // Display order is top-first (reversed), so map back to doc space.
-              c.moveLayer(layers.length - 1 - oldI, layers.length - 1 - newI);
-            },
-            itemBuilder: (context, i) {
-              final real = layers.length - 1 - i;
-              return _row(context, t, layers[real], i, real);
-            },
+          // Size the list to its rows (no empty band); scroll past the cap.
+          final cap = box.maxHeight.isFinite
+              ? math.max(_rowExtent * 2.5, box.maxHeight * 0.42)
+              : 320.0;
+          final listHeight = math.min(layers.length * _rowExtent + 6, cap);
+          final list = SizedBox(
+            height: listHeight,
+            child: ReorderableListView.builder(
+              buildDefaultDragHandles: false,
+              padding: const EdgeInsets.only(top: 10, bottom: 2),
+              itemCount: layers.length,
+              onReorderItem: (oldI, newI) {
+                // Display order is top-first (reversed), so map back to doc space.
+                c.moveLayer(
+                    layers.length - 1 - oldI, layers.length - 1 - newI);
+              },
+              itemBuilder: (context, i) {
+                final real = layers.length - 1 - i;
+                return _row(context, t, layers[real], i, real);
+              },
+            ),
           );
-          final header = _header(context, t, layers.length);
-          final controls = _controls(context, t);
-          final Widget body;
-          if (compact) {
-            body = ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: math.min(box.maxHeight,
-                    MediaQuery.sizeOf(context).height * 0.7),
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [header, list, controls],
-                ),
-              ),
-            );
-          } else {
-            body = Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [header, Expanded(child: list), controls],
-            );
-          }
           return GlassPanel(
             padding: EdgeInsets.all(compact ? 12 : 16),
-            child: body,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  _header(context, t, layers.length),
+                  list,
+                  _controls(context, t),
+                ],
+              ),
+            ),
           );
         });
       },

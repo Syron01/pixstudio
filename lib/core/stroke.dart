@@ -72,3 +72,29 @@ double pressureCurve(double p, double gamma) {
   final c = p.clamp(0.0, 1.0);
   return math.pow(c, gamma).toDouble();
 }
+
+/// Post-correction: centred triangular smoothing over the whole path.
+/// Unlike [Stabilizer] it looks ahead as well as behind, so it adds no lag.
+/// The first and last points are kept exactly so the stroke still starts and
+/// ends where the pen did.
+List<StrokePoint> smoothPathCentered(List<StrokePoint> pts, int level) {
+  if (level <= 0 || pts.length < 3) return List.of(pts);
+  final n = pts.length;
+  final r = level;
+  final out = <StrokePoint>[];
+  for (var i = 0; i < n; i++) {
+    var wx = 0.0, wy = 0.0, wp = 0.0, ws = 0.0;
+    for (var k = -r; k <= r; k++) {
+      final j = (i + k).clamp(0, n - 1);
+      final w = (r + 1 - k.abs()).toDouble();
+      wx += pts[j].x * w;
+      wy += pts[j].y * w;
+      wp += pts[j].pressure * w;
+      ws += w;
+    }
+    out.add(StrokePoint(wx / ws, wy / ws, wp / ws));
+  }
+  out[0] = pts.first;
+  out[n - 1] = pts.last;
+  return out;
+}

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../state/editor_controller.dart';
@@ -51,8 +53,25 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             c.fillTolerance = v.round();
             c.notify();
           }),
+          _slider('Gap closing', c.fillGapClose.toDouble(), 0, 12, (v) {
+            c.fillGapClose = v.round();
+            c.notify();
+          }),
+          _segmented(
+            ['Current layer', 'All layers'],
+            [Icons.layers_outlined, Icons.layers],
+            FillReference.values.indexOf(c.fillReference),
+            (i) {
+              c.fillReference = FillReference.values[i];
+              c.notify();
+            },
+          ),
           _switch('Contiguous', c.fillContiguous, (v) {
             c.fillContiguous = v;
+            c.notify();
+          }),
+          _switch('Antialias', c.fillAntialias, (v) {
+            c.fillAntialias = v;
             c.notify();
           }),
         ];
@@ -123,20 +142,31 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
       case ToolType.eraser:
         return [
           _header(c.tool == ToolType.eraser ? 'Eraser' : 'Brush'),
+          _slider('Stabilizer', c.stabilizer.toDouble(), 0, 10, (v) {
+            c.stabilizer = v.round();
+            c.notify();
+          }),
           _segmented(
-            ['None', 'Line', 'Symmetry'],
-            [Icons.block, Icons.horizontal_rule, Icons.flip],
-            RulerKind.values.indexOf(c.ruler),
+            ['Real-time', 'Post-correction'],
+            [Icons.bolt, Icons.tune],
+            StabilizerMode.values.indexOf(c.stabilizerMode),
             (i) {
-              c.ruler = RulerKind.values[i];
+              c.stabilizerMode = StabilizerMode.values[i];
               c.notify();
             },
           ),
-          if (c.ruler == RulerKind.symmetry)
-            _slider('Symmetry', c.symmetryAxes.toDouble(), 2, 12, (v) {
-              c.symmetryAxes = v.round();
-              c.notify();
-            }),
+          _switch('Fade in', c.fadeIn, (v) {
+            c.fadeIn = v;
+            c.notify();
+          }),
+          _switch('Fade out', c.fadeOut, (v) {
+            c.fadeOut = v;
+            c.notify();
+          }),
+          const SizedBox(height: 6),
+          _subheader('Ruler'),
+          _rulerGrid(),
+          ..._rulerControls(),
         ];
       case ToolType.transform:
         return [
@@ -161,7 +191,7 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
       case ToolType.picker:
         return [
           _header('Eyedropper'),
-          _hint('Tap the canvas to pick a color.'),
+          _hint('Tap the canvas to pick a color. Long-press on any tool to sample without switching.'),
         ];
       case ToolType.hand:
         return [
@@ -170,6 +200,150 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
         ];
     }
   }
+
+  static const _rulerOrder = [
+    RulerKind.none,
+    RulerKind.line,
+    RulerKind.circle,
+    RulerKind.ellipse,
+    RulerKind.symmetry,
+    RulerKind.mirror,
+    RulerKind.kaleidoscope,
+    RulerKind.vanishing,
+  ];
+
+  static String _rulerLabel(RulerKind k) => switch (k) {
+        RulerKind.none => 'None',
+        RulerKind.line => 'Line',
+        RulerKind.circle => 'Circle',
+        RulerKind.ellipse => 'Ellipse',
+        RulerKind.symmetry => 'Radial',
+        RulerKind.mirror => 'Mirror',
+        RulerKind.kaleidoscope => 'Kaleido',
+        RulerKind.vanishing => 'Perspective',
+      };
+
+  static IconData _rulerIcon(RulerKind k) => switch (k) {
+        RulerKind.none => Icons.block,
+        RulerKind.line => Icons.horizontal_rule,
+        RulerKind.circle => Icons.radio_button_unchecked,
+        RulerKind.ellipse => Icons.circle_outlined,
+        RulerKind.symmetry => Icons.filter_vintage,
+        RulerKind.mirror => Icons.flip,
+        RulerKind.kaleidoscope => Icons.hexagon_outlined,
+        RulerKind.vanishing => Icons.call_split,
+      };
+
+  /// Ruler picker: a wrapping grid so every kind is visible with its icon.
+  Widget _rulerGrid() {
+    final t = Px.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final k in _rulerOrder)
+            Semantics(
+              button: true,
+              selected: c.ruler == k,
+              label: tr(context, _rulerLabel(k)),
+              child: GestureDetector(
+                onTap: () {
+                  c.ruler = k;
+                  c.notify();
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 64,
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  decoration: BoxDecoration(
+                    color: c.ruler == k ? t.accent : t.panel,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: t.panelBorder),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(_rulerIcon(k),
+                          size: 18,
+                          color: c.ruler == k ? t.onAccent : t.muted),
+                      const SizedBox(height: 4),
+                      Text(
+                        tr(context, _rulerLabel(k)),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(context, 10,
+                            weight: FontWeight.w600,
+                            color: c.ruler == k ? t.onAccent : t.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Controls that belong to the selected ruler kind.
+  List<Widget> _rulerControls() {
+    final out = <Widget>[];
+    switch (c.ruler) {
+      case RulerKind.none:
+      case RulerKind.line:
+        break;
+      case RulerKind.symmetry:
+      case RulerKind.kaleidoscope:
+        out.add(_slider('Symmetry', c.symmetryAxes.toDouble(), 2, 12, (v) {
+          c.symmetryAxes = v.round();
+          c.notify();
+        }));
+      case RulerKind.mirror:
+        out.add(_segmented(
+          ['Vertical', 'Horizontal', 'Both'],
+          [Icons.swap_horiz, Icons.swap_vert, Icons.apps],
+          MirrorAxis.values.indexOf(c.rulerMirrorAxis),
+          (i) {
+            c.setRulerGeometry(mirrorAxis: MirrorAxis.values[i]);
+          },
+        ));
+      case RulerKind.circle:
+        final r = c.rulerRadii.width;
+        out.add(_slider('Radius', r, 4, _maxRadius(), (v) {
+          c.setRulerGeometry(radii: Size(v, v));
+        }));
+      case RulerKind.ellipse:
+        final radii = c.rulerRadii;
+        out.add(_slider('Radius X', radii.width, 4, _maxRadius(), (v) {
+          c.setRulerGeometry(radii: Size(v, c.rulerRadii.height));
+        }));
+        out.add(_slider('Radius Y', radii.height, 4, _maxRadius(), (v) {
+          c.setRulerGeometry(radii: Size(c.rulerRadii.width, v));
+        }));
+      case RulerKind.vanishing:
+        out.add(_slider('Guides', c.vanishingGuides.toDouble(), 4, 48, (v) {
+          c.setRulerGeometry(guides: v.round());
+        }));
+    }
+    if (c.ruler != RulerKind.none && c.ruler != RulerKind.line) {
+      out.add(_pills([
+        ('Center on canvas', Icons.center_focus_strong,
+            () => c.setRulerGeometry(resetCenter: true)),
+      ]));
+    }
+    return out;
+  }
+
+  double _maxRadius() => math.max(
+      8.0, math.max(c.doc.width, c.doc.height).toDouble());
+
+  Widget _subheader(String label) => Padding(
+        padding: const EdgeInsets.only(bottom: 8, top: 2),
+        child: Text(tr(context, label),
+            style: Px.body(context, 12, color: Px.of(context).muted)),
+      );
 
   Widget _header(String label) => Padding(
         padding: const EdgeInsets.only(bottom: 12),

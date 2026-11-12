@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/raster.dart';
 import '../../core/stroke.dart';
@@ -14,6 +15,38 @@ import '../theme.dart';
 
 String _pct(double v) => '${(v * 100).round()}%';
 
+const String _favKey = 'brush_favorites';
+
+/// Brush settings the user tuned this session, keyed by brush id. Re-selecting
+/// a tuned brush restores its settings.
+final Map<String, BrushDef> _tuned = {};
+
+/// Starred brush ids, persisted across launches.
+Set<String> _favorites = <String>{};
+bool _favLoaded = false;
+
+Future<void> _loadFavorites() async {
+  if (_favLoaded) return;
+  _favLoaded = true;
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    _favorites = {...?prefs.getStringList(_favKey)};
+  } catch (_) {
+    // Storage unavailable: favorites stay session-only.
+  }
+}
+
+Future<void> _saveFavorites() async {
+  try {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_favKey, _favorites.toList());
+  } catch (_) {
+    // Storage unavailable: favorites stay session-only.
+  }
+}
+
+enum _Scope { category, all, favorites }
+
 class BrushPanel extends StatefulWidget {
   const BrushPanel({super.key, required this.c});
 
@@ -25,13 +58,19 @@ class BrushPanel extends StatefulWidget {
 
 class _BrushPanelState extends State<BrushPanel> {
   final Map<String, Future<ui.Image>> _previews = {};
-  late BrushCategory _category;
+  final TextEditingController _search = TextEditingController();
+  _Scope _scope = _Scope.category;
+  late BrushCategory _cat;
+  String _query = '';
   bool _advancedOpen = false;
 
   @override
   void initState() {
     super.initState();
-    _category = widget.c.brush.category;
+    _cat = widget.c.brush.category;
+    _loadFavorites().then((_) {
+      if (mounted) setState(() {});
+    });
   }
 
   @override
@@ -40,6 +79,7 @@ class _BrushPanelState extends State<BrushPanel> {
       f.then((img) => img.dispose());
     }
     _previews.clear();
+    _search.dispose();
     super.dispose();
   }
 
@@ -61,9 +101,84 @@ class _BrushPanelState extends State<BrushPanel> {
     return tr(context, en);
   }
 
-  Future<ui.Image> _previewFuture(BrushDef b) {
-    final color = widget.c.color;
-    final key = '${b.id}:${color.toARGB32()}:${Object.hash(
+  BrushDef _effective(BrushDef preset) => _tuned[preset.id] ?? preset;
+
+  void _select(EditorController c, BrushDef preset) {
+    c.setBrush(_effective(preset));
+  }
+
+  void _tune(EditorController c, BrushDef next) {
+    _tuned[next.id] = next;
+    c.setBrush(next);
+  }
+
+  void _reset(EditorController c, BrushDef b) {
+    _tuned.remove(b.id);
+    c.setBrush(brushById(b.id));
+  }
+
+  void _toggleFavorite(String id) {
+    setState(() {
+      if (_favorites.contains(id)) {
+        _favorites.remove(id);
+      } else {
+        _favorites.add(id);
+      }
+    });
+    _saveFavorites();
+  }
+
+  void _setScope(_Scope scope, {BrushCategory? cat}) {
+    setState(() {
+      _scope = scope;
+      if (cat != null) _cat = cat;
+      _query = '';
+      _search.clear();
+    });
+  }
+
+  bool _matches(BuildContext context, BrushDef b, String q) {
+    return b.name.toLowerCase().contains(q) ||
+        tr(context, b.name).toLowerCase().contains(q) ||
+        _categoryLabel(context, b.category).toLowerCase().contains(q);
+  }
+
+  List<BrushDef> _visibleBrushes(BuildContext context) {
+    final q = _query.trim().toLowerCase();
+    if (q.isNotEmpty) {
+      return [
+        for (final b in kBrushCatalog)
+          if (_matches(context, b, q)) b,
+      ];
+    }
+    switch (_scope) {
+      case _Scope.all:
+        return kBrushCatalog;
+      case _Scope.favorites:
+        return [
+          for (final b in kBrushCatalog)
+            if (_favorites.contains(b.id)) b,
+        ];
+      case _Scope.category:
+        return [
+          for (final b in kBrushCatalog)
+            if (b.category == _cat) b,
+        ];
+    }
+  }
+
+  // ---------- live previews ----------
+
+  Future<ui.Image> _preview(
+    BrushDef b,
+    EditorController c, {
+    required double size,
+    required double opacity,
+    required int w,
+    required int h,
+  }) {
+    final color = c.color;
+    final key = '${b.id}:${color.toARGB32()}:$size:$opacity:$w:$h:${Object.hash(
       b.spacing,
       b.hardness,
       b.opacity,
@@ -82,19 +197,22 @@ class _BrushPanelState extends State<BrushPanel> {
     )}';
     final hit = _previews[key];
     if (hit != null) return hit;
-    final f = _renderPreview(b, color);
+    final f = _renderPreview(b, color, size, opacity, w, h);
     _previews[key] = f;
+    // Evicted images are left to GC: a visible RawImage may still hold one.
     if (_previews.length > 160) _previews.remove(_previews.keys.first);
     return f;
   }
 
-  Future<ui.Image> _renderPreview(BrushDef b, Color color) async {
-    final raster = Raster(120, 48);
+  Future<ui.Image> _renderPreview(
+      BrushDef b, Color color, double size, double opacity, int w, int h) {
+    final raster = Raster(w, h);
+    final k = w / 120;
     final pts = <StrokePoint>[
       for (var i = 0; i <= 48; i++)
         StrokePoint(
-          12 + i / 48 * 96,
-          24 + math.sin(i / 48 * math.pi * 2) * 8,
+          (12 + i / 48 * 96) * k,
+          h / 2 + math.sin(i / 48 * math.pi * 2) * 8 * (h / 48),
           0.3 + 0.7 * math.sin(i / 48 * math.pi),
         ),
     ];
@@ -111,101 +229,306 @@ class _BrushPanelState extends State<BrushPanel> {
       final base = brushById('dip_hard');
       stampDabs(
           raster,
-          generateDabs(pts, base, 14, 1, color.toARGB32(), seed: 7),
+          generateDabs(pts, base, size, 1, color.toARGB32(), seed: 7),
           base);
     }
-    final dabs = generateDabs(pts, b, 14, 1, color.toARGB32(), seed: 7);
+    final dabs =
+        generateDabs(pts, b, size, opacity, color.toARGB32(), seed: 7);
     stampDabs(raster, dabs, b);
     return raster.toUiImage();
   }
 
-  Widget _card(BuildContext context, BrushDef b, PxTokens t) {
-    final c = widget.c;
-    final selected = c.brush.id == b.id;
-    return Tooltip(
-      message: tr(context, b.name),
-      child: Material(
-        color: Colors.transparent,
-        borderRadius: BorderRadius.circular(Px.radiusCard),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(Px.radiusCard),
-          onTap: () => c.setBrush(b),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.all(8),
-            decoration: BoxDecoration(
-              color: selected ? t.accent.withValues(alpha: 0.1) : t.panel,
-              borderRadius: BorderRadius.circular(Px.radiusCard),
-              border: Border.all(
-                  color: selected ? t.accent : t.panelBorder,
-                  width: selected ? 1.5 : 1),
-              boxShadow: selected
-                  ? [
-                      BoxShadow(
-                          color: t.glow.withValues(alpha: 0.25),
-                          blurRadius: 16),
-                    ]
-                  : null,
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                SizedBox(
-                  height: 48,
-                  child: FutureBuilder<ui.Image>(
-                    future: _previewFuture(b),
-                    builder: (context, snap) {
-                      final img = snap.data;
-                      if (img == null) return const SizedBox.shrink();
-                      return FittedBox(
-                        fit: BoxFit.contain,
-                        child: RawImage(image: img),
-                      );
-                    },
-                  ),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  tr(context, b.name),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Px.body(context, 11,
-                      weight: FontWeight.w600,
-                      color: selected ? t.text : t.muted),
-                ),
-              ],
-            ),
-          ),
+  // ---------- widgets ----------
+
+  Widget _header(BuildContext context, PxTokens t, int count) {
+    return Row(
+      children: [
+        Text(tr(context, 'Brushes'),
+            style: Px.display(context, 18, weight: FontWeight.w600)),
+        const SizedBox(width: 8),
+        Text('$count',
+            style: Px.body(context, 11, weight: FontWeight.w600, color: t.muted)),
+      ],
+    );
+  }
+
+  Widget _searchField(BuildContext context, PxTokens t) {
+    return TextField(
+      controller: _search,
+      onChanged: (v) => setState(() => _query = v),
+      style: Px.body(context, 13),
+      cursorColor: t.accent,
+      decoration: InputDecoration(
+        isDense: true,
+        hintText: tr(context, 'Search brushes'),
+        hintStyle: Px.body(context, 13, color: t.muted),
+        prefixIcon: Icon(Icons.search, size: 18, color: t.muted),
+        prefixIconConstraints:
+            const BoxConstraints(minWidth: 36, minHeight: 36),
+        suffixIcon: _query.isEmpty
+            ? null
+            : InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => setState(() {
+                  _search.clear();
+                  _query = '';
+                }),
+                child: Icon(Icons.close, size: 16, color: t.muted),
+              ),
+        suffixIconConstraints:
+            const BoxConstraints(minWidth: 36, minHeight: 36),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+        filled: true,
+        fillColor: t.panel,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: t.panelBorder),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: t.panelBorder),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(999),
+          borderSide: BorderSide(color: t.accent),
         ),
       ),
     );
   }
 
-  Widget _advanced(BuildContext context, PxTokens t) {
-    final c = widget.c;
+  Widget _chip(BuildContext context, String label, IconData? icon,
+      bool selected, VoidCallback onTap) {
+    return Center(
+      child: PxPill(
+        label: label,
+        icon: icon,
+        small: true,
+        selected: selected,
+        onTap: onTap,
+      ),
+    );
+  }
+
+  Widget _scopeChips(BuildContext context) {
+    final items = <Widget>[
+      _chip(context, tr(context, 'Favorites'), Icons.star_rounded,
+          _scope == _Scope.favorites && _query.isEmpty,
+          () => _setScope(_Scope.favorites)),
+      _chip(context, tr(context, 'All'), null,
+          _scope == _Scope.all && _query.isEmpty,
+          () => _setScope(_Scope.all)),
+      for (final cat in BrushCategory.values)
+        _chip(
+            context,
+            _categoryLabel(context, cat),
+            null,
+            _scope == _Scope.category && _cat == cat && _query.isEmpty,
+            () => _setScope(_Scope.category, cat: cat)),
+    ];
+    return SizedBox(
+      height: 34,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: items.length,
+        separatorBuilder: (_, _) => const SizedBox(width: 6),
+        itemBuilder: (_, i) => items[i],
+      ),
+    );
+  }
+
+  Widget _grid(BuildContext context, PxTokens t, EditorController c,
+      List<BrushDef> list) {
+    if (list.isEmpty) {
+      final message = _query.trim().isNotEmpty
+          ? tr(context, 'No brushes match your search.')
+          : tr(context, 'No favorites yet. Tap the star on a brush.');
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(message,
+              textAlign: TextAlign.center,
+              style: Px.body(context, 12, color: t.muted)),
+        ),
+      );
+    }
+    return GridView.builder(
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 8,
+        crossAxisSpacing: 8,
+        childAspectRatio: 1.45,
+      ),
+      itemCount: list.length,
+      itemBuilder: (context, i) => _card(context, t, c, list[i]),
+    );
+  }
+
+  Widget _card(BuildContext context, PxTokens t, EditorController c,
+      BrushDef preset) {
+    final b = _effective(preset);
+    final selected = c.brush.id == preset.id;
+    final fav = _favorites.contains(preset.id);
+    final name = tr(context, preset.name);
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: Material(
+            color: selected ? t.accent.withValues(alpha: 0.10) : t.panel,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: () => _select(c, preset),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: selected ? t.accent : t.panelBorder,
+                    width: selected ? 1.5 : 1,
+                  ),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(6, 6, 6, 6),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Container(
+                          clipBehavior: Clip.antiAlias,
+                          decoration: BoxDecoration(
+                            color: _paper,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: FutureBuilder<ui.Image>(
+                            future: _preview(b, c,
+                                size: 14, opacity: 1, w: 120, h: 48),
+                            builder: (context, snap) {
+                              final img = snap.data;
+                              if (img == null) return const SizedBox.shrink();
+                              return RawImage(
+                                  image: img, fit: BoxFit.contain);
+                            },
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(context, 11,
+                            weight: FontWeight.w600,
+                            color: selected ? t.text : t.muted),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        Positioned(
+          top: 0,
+          right: 0,
+          child: SizedBox(
+            width: 30,
+            height: 30,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              iconSize: 16,
+              visualDensity: VisualDensity.compact,
+              tooltip: fav
+                  ? tr(context, 'Remove from favorites')
+                  : tr(context, 'Add to favorites'),
+              icon: Icon(
+                fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                color: fav ? t.accent : t.muted,
+              ),
+              onPressed: () => _toggleFavorite(preset.id),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Paper tone behind previews so dark strokes stay legible on dark themes.
+  static const Color _paper = Color(0xFFFBF8F3);
+
+  Widget _hero(BuildContext context, PxTokens t, EditorController c) {
     final b = c.brush;
+    return Container(
+      height: 62,
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: _paper,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: t.panelBorder),
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: FutureBuilder<ui.Image>(
+              future: _preview(b, c,
+                  size: math.min(c.brushSize, 40).toDouble(),
+                  opacity: c.brushOpacity,
+                  w: 240,
+                  h: 56),
+              builder: (context, snap) {
+                final img = snap.data;
+                if (img == null) return const SizedBox.shrink();
+                return RawImage(image: img, fit: BoxFit.contain);
+              },
+            ),
+          ),
+          Positioned(
+            left: 10,
+            top: 6,
+            child: Text(
+              tr(context, b.name),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Px.body(context, 11,
+                  weight: FontWeight.w600, color: const Color(0xFF6B6259)),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _advanced(BuildContext context, PxTokens t, EditorController c,
+      BrushDef b) {
+    final tuned = _tuned.containsKey(b.id);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Material(
           color: Colors.transparent,
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: BorderRadius.circular(12),
           child: InkWell(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             onTap: () => setState(() => _advancedOpen = !_advancedOpen),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
               child: Row(
                 children: [
                   Icon(Icons.tune, size: 16, color: t.muted),
                   const SizedBox(width: 8),
                   Text(tr(context, 'Advanced'),
-                      style:
-                          Px.body(context, 13, weight: FontWeight.w600)),
+                      style: Px.body(context, 13, weight: FontWeight.w600)),
                   const Spacer(),
+                  if (tuned)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: PxPill(
+                        label: tr(context, 'Reset'),
+                        small: true,
+                        filled: false,
+                        onTap: () => _reset(c, b),
+                      ),
+                    ),
                   AnimatedRotation(
                     turns: _advancedOpen ? 0.5 : 0,
                     duration: const Duration(milliseconds: 200),
@@ -223,72 +546,72 @@ class _BrushPanelState extends State<BrushPanel> {
               ? CrossFadeState.showSecond
               : CrossFadeState.showFirst,
           firstChild: const SizedBox.shrink(),
-          secondChild: Padding(
-            padding: const EdgeInsets.only(top: 8),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                PxSlider(
-                  value: b.spacing,
-                  min: 0.02,
-                  max: 1,
-                  label: tr(context, 'Spacing'),
-                  format: (v) => v.toStringAsFixed(2),
-                  onChanged: (v) => c.setBrush(b.copyWith(spacing: v)),
-                ),
-                const SizedBox(height: 6),
-                PxSlider(
-                  value: b.hardness,
-                  min: 0,
-                  max: 1,
-                  label: tr(context, 'Hardness'),
-                  format: _pct,
-                  onChanged: (v) => c.setBrush(b.copyWith(hardness: v)),
-                ),
-                const SizedBox(height: 6),
-                PxSlider(
-                  value: b.scatter,
-                  min: 0,
-                  max: 1,
-                  label: tr(context, 'Scatter'),
-                  format: _pct,
-                  onChanged: (v) => c.setBrush(b.copyWith(scatter: v)),
-                ),
-                const SizedBox(height: 6),
-                PxSlider(
-                  value: b.sizeJitter,
-                  min: 0,
-                  max: 1,
-                  label: tr(context, 'Size jitter'),
-                  format: _pct,
-                  onChanged: (v) => c.setBrush(b.copyWith(sizeJitter: v)),
-                ),
-                const SizedBox(height: 6),
-                PxSlider(
-                  value: b.opacityJitter,
-                  min: 0,
-                  max: 1,
-                  label: tr(context, 'Opacity jitter'),
-                  format: _pct,
-                  onChanged: (v) => c.setBrush(b.copyWith(opacityJitter: v)),
-                ),
-              ],
-            ),
+          secondChild: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              PxSlider(
+                value: b.spacing,
+                min: 0.02,
+                max: 1,
+                label: tr(context, 'Spacing'),
+                format: (v) => v.toStringAsFixed(2),
+                onChanged: (v) => _tune(c, c.brush.copyWith(spacing: v)),
+              ),
+              const SizedBox(height: 8),
+              PxSlider(
+                value: b.hardness,
+                min: 0,
+                max: 1,
+                label: tr(context, 'Hardness'),
+                format: _pct,
+                onChanged: (v) => _tune(c, c.brush.copyWith(hardness: v)),
+              ),
+              const SizedBox(height: 8),
+              PxSlider(
+                value: b.scatter,
+                min: 0,
+                max: 1,
+                label: tr(context, 'Scatter'),
+                format: _pct,
+                onChanged: (v) => _tune(c, c.brush.copyWith(scatter: v)),
+              ),
+              const SizedBox(height: 8),
+              PxSlider(
+                value: b.sizeJitter,
+                min: 0,
+                max: 1,
+                label: tr(context, 'Size jitter'),
+                format: _pct,
+                onChanged: (v) => _tune(c, c.brush.copyWith(sizeJitter: v)),
+              ),
+              const SizedBox(height: 8),
+              PxSlider(
+                value: b.opacityJitter,
+                min: 0,
+                max: 1,
+                label: tr(context, 'Opacity jitter'),
+                format: _pct,
+                onChanged: (v) =>
+                    _tune(c, c.brush.copyWith(opacityJitter: v)),
+              ),
+              const SizedBox(height: 8),
+            ],
           ),
         ),
       ],
     );
   }
 
-  Widget _controls(BuildContext context, PxTokens t) {
-    final c = widget.c;
+  Widget _controls(BuildContext context, PxTokens t, EditorController c) {
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _hero(context, t, c),
+        const SizedBox(height: 10),
         PxSlider(
-          value: c.brushSize.clamp(1, 400),
+          value: c.brushSize.clamp(1, 400).toDouble(),
           min: 1,
           max: 400,
           label: tr(context, 'Size'),
@@ -298,9 +621,9 @@ class _BrushPanelState extends State<BrushPanel> {
             c.notify();
           },
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         PxSlider(
-          value: c.brushOpacity.clamp(0, 1),
+          value: c.brushOpacity.clamp(0, 1).toDouble(),
           min: 0,
           max: 1,
           label: tr(context, 'Opacity'),
@@ -310,7 +633,7 @@ class _BrushPanelState extends State<BrushPanel> {
             c.notify();
           },
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 8),
         PxSlider(
           value: c.stabilizer.toDouble().clamp(0, 10),
           min: 0,
@@ -322,29 +645,25 @@ class _BrushPanelState extends State<BrushPanel> {
             c.notify();
           },
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 2),
         Row(
           children: [
             Expanded(
               child: Text(tr(context, 'Pressure'),
                   style: Px.body(context, 13, weight: FontWeight.w600)),
             ),
-            Tooltip(
-              message: tr(context, 'Pressure'),
-              child: Switch(
-                value: c.pressureEnabled,
-                activeTrackColor: t.accent,
-                thumbColor: WidgetStatePropertyAll<Color>(t.text),
-                onChanged: (v) {
-                  c.pressureEnabled = v;
-                  c.notify();
-                },
-              ),
+            Switch(
+              value: c.pressureEnabled,
+              activeTrackColor: t.accent,
+              thumbColor: WidgetStatePropertyAll<Color>(t.text),
+              onChanged: (v) {
+                c.pressureEnabled = v;
+                c.notify();
+              },
             ),
           ],
         ),
-        const SizedBox(height: 4),
-        _advanced(context, t),
+        _advanced(context, t, c, c.brush),
       ],
     );
   }
@@ -356,99 +675,53 @@ class _BrushPanelState extends State<BrushPanel> {
       builder: (context, _) {
         final t = Px.of(context);
         final c = widget.c;
+        final compact = MediaQuery.sizeOf(context).width < 600;
         return LayoutBuilder(builder: (context, box) {
-          final compact = MediaQuery.sizeOf(context).width < 600 ||
-              !box.maxHeight.isFinite;
-          final brushes =
-              kBrushCatalog.where((b) => b.category == _category).toList();
-          final header = Row(
-            children: [
-              Text(tr(context, 'Brushes'),
-                  style: Px.display(context, 18, weight: FontWeight.w600)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  tr(context, c.brush.name),
-                  textAlign: TextAlign.end,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Px.body(context, 11, color: t.muted),
-                ),
-              ),
-            ],
-          );
-          final chips = SizedBox(
-            height: 36,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: EdgeInsets.zero,
-              children: [
-                for (final cat in BrushCategory.values)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: Center(
-                      child: Tooltip(
-                        message: _categoryLabel(context, cat),
-                        child: PxPill(
-                          label: _categoryLabel(context, cat),
-                          small: true,
-                          selected: _category == cat,
-                          onTap: () => setState(() => _category = cat),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          );
-          final grid = GridView.count(
-            crossAxisCount: 2,
-            shrinkWrap: compact,
-            physics: compact ? const NeverScrollableScrollPhysics() : null,
-            mainAxisSpacing: 10,
-            crossAxisSpacing: 10,
-            childAspectRatio: 1.45,
-            padding: EdgeInsets.zero,
-            children: [
-              for (final b in brushes) _card(context, b, t),
-            ],
-          );
-          final controls = _controls(context, t);
+          final finite = box.maxHeight.isFinite;
+          final list = _visibleBrushes(context);
+          final header = _header(context, t, list.length);
+          final search = _searchField(context, t);
+          final chips = _scopeChips(context);
+          final controls = _controls(context, t, c);
           final Widget body;
-          if (compact) {
-            body = ConstrainedBox(
-              constraints: BoxConstraints(
-                maxHeight: math.min(box.maxHeight,
-                    MediaQuery.sizeOf(context).height * 0.7),
-              ),
-              child: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header,
-                    const SizedBox(height: 12),
-                    chips,
-                    const SizedBox(height: 12),
-                    grid,
-                    const SizedBox(height: 16),
-                    controls,
-                  ],
-                ),
-              ),
-            );
-          } else {
+          if (finite && !compact) {
+            // Desktop column: the grid takes the spare height and the
+            // controls scroll inside a capped band at the bottom.
+            final cap = box.maxHeight * (_advancedOpen ? 0.62 : 0.5);
             body = Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 header,
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                search,
+                const SizedBox(height: 8),
                 chips,
-                const SizedBox(height: 12),
-                Expanded(child: grid),
-                const SizedBox(height: 12),
-                controls,
+                const SizedBox(height: 10),
+                Expanded(child: _grid(context, t, c, list)),
+                const SizedBox(height: 10),
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: cap),
+                  child: SingleChildScrollView(child: controls),
+                ),
               ],
+            );
+          } else {
+            // Phone sheet or unbounded height: one scrolling column.
+            body = SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  header,
+                  const SizedBox(height: 10),
+                  search,
+                  const SizedBox(height: 8),
+                  chips,
+                  const SizedBox(height: 10),
+                  SizedBox(height: 280, child: _grid(context, t, c, list)),
+                  const SizedBox(height: 12),
+                  controls,
+                ],
+              ),
             );
           }
           return GlassPanel(

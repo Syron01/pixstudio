@@ -28,6 +28,75 @@ class _Param {
   final bool integer;
 }
 
+/// Filter groups, in the order they are shown. Every entry in [kFilterNames]
+/// appears in exactly one group (9 + 9 + 6 + 10 + 5 = 39).
+const List<(String, List<String>)> _groups = [
+  (
+    'Adjust',
+    [
+      'brightness',
+      'contrast',
+      'levels',
+      'auto_levels',
+      'sharpen',
+      'unsharp_mask',
+      'remove_white',
+      'threshold',
+      'posterize',
+    ]
+  ),
+  (
+    'Color',
+    [
+      'saturation',
+      'hue',
+      'temperature',
+      'color_balance',
+      'gradient_map',
+      'channel_shift',
+      'invert',
+      'grayscale',
+      'sepia',
+    ]
+  ),
+  (
+    'Blur',
+    [
+      'blur',
+      'gaussian_blur',
+      'motion_blur',
+      'radial_blur',
+      'soft_glow',
+      'bloom',
+    ]
+  ),
+  (
+    'Stylize',
+    [
+      'noise',
+      'mosaic',
+      'vignette',
+      'chromatic',
+      'pixel_grid',
+      'halftone',
+      'emboss',
+      'edge_detect',
+      'solarize',
+      'dither',
+    ]
+  ),
+  (
+    'Artistic',
+    [
+      'oil_paint',
+      'watercolor',
+      'lineart',
+      'cartoon',
+      'crosshatch',
+    ]
+  ),
+];
+
 const Map<String, String> _labels = {
   'brightness': 'Brightness',
   'contrast': 'Contrast',
@@ -150,14 +219,22 @@ class _FiltersPanelState extends State<FiltersPanel> {
     setState(() => _selected = _selected == name ? null : name);
   }
 
+  void _cancel() {
+    final name = _selected;
+    if (name != null) _params.remove(name); // back to the defaults
+    setState(() => _selected = null);
+  }
+
   void _apply() {
     final name = _selected;
     if (name == null) return;
     widget.c.applyFilter(name, Map.of(_paramsFor(name)));
+    setState(() => _selected = null);
   }
 
   @override
   Widget build(BuildContext context) {
+    final t = Px.of(context);
     final desktop = MediaQuery.sizeOf(context).width >= 900;
     final panel = GlassPanel(
       radius: Px.radiusCard,
@@ -169,28 +246,37 @@ class _FiltersPanelState extends State<FiltersPanel> {
             Text(tr(context, 'Filters'),
                 style: Px.display(context, 16, weight: FontWeight.w500)),
             const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final name in kFilterNames)
-                  Tooltip(
-                    message: tr(context, _labels[name]!),
-                    child: PxPill(
-                      label: tr(context, _labels[name]!),
-                      small: true,
-                      selected: _selected == name,
-                      onTap: () => _tap(name),
-                    ),
-                  ),
-              ],
-            ),
-            AnimatedSwitcher(
+            AnimatedSize(
               duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.topCenter,
               child: _selected == null
                   ? const SizedBox.shrink()
-                  : _paramsArea(context, _selected!),
+                  : _settings(context, t, _selected!),
             ),
+            for (final (group, names) in _groups) ...[
+              const SizedBox(height: 14),
+              Text(tr(context, group),
+                  style: Px.body(context, 11,
+                      weight: FontWeight.w600, color: t.muted)),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (final name in names)
+                    Tooltip(
+                      message: tr(context, _labels[name]!),
+                      child: PxPill(
+                        label: tr(context, _labels[name]!),
+                        small: true,
+                        selected: _selected == name,
+                        onTap: () => _tap(name),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ],
         ),
       ),
@@ -198,18 +284,30 @@ class _FiltersPanelState extends State<FiltersPanel> {
     return desktop ? SizedBox(width: 300, child: panel) : panel;
   }
 
-  Widget _paramsArea(BuildContext context, String name) {
+  /// Settings card shown above the list so it stays in view for long lists.
+  Widget _settings(BuildContext context, PxTokens t, String name) {
     final params = _paramsFor(name);
-    return Padding(
+    final specs = _schema[name] ?? const <_Param>[];
+    return Container(
       key: ValueKey(name),
-      padding: const EdgeInsets.only(top: 16),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      margin: const EdgeInsets.only(bottom: 2),
+      decoration: BoxDecoration(
+        color: t.accent.withValues(alpha: 0.07),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: t.accent.withValues(alpha: 0.6)),
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          Text(tr(context, _labels[name]!),
+              style: Px.display(context, 14, weight: FontWeight.w600)),
+          const SizedBox(height: 10),
           if (name == 'gradient_map')
             Padding(
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.only(bottom: 10),
               child: Row(
                 children: [
                   _colorPill(context, 'color1', params),
@@ -218,7 +316,7 @@ class _FiltersPanelState extends State<FiltersPanel> {
                 ],
               ),
             ),
-          for (final p in _schema[name] ?? const <_Param>[])
+          for (final p in specs)
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
               child: PxSlider(
@@ -233,18 +331,23 @@ class _FiltersPanelState extends State<FiltersPanel> {
                     () => params[p.key] = p.integer ? v.roundToDouble() : v),
               ),
             ),
-          const SizedBox(height: 4),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Tooltip(
-              message: tr(context, 'Apply'),
-              child: PxPill(
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              PxPill(
+                label: tr(context, 'Cancel'),
+                filled: false,
+                small: true,
+                onTap: _cancel,
+              ),
+              const SizedBox(width: 8),
+              PxPill(
                 label: tr(context, 'Apply'),
                 icon: Icons.check,
                 small: true,
                 onTap: _apply,
               ),
-            ),
+            ],
           ),
         ],
       ),
@@ -265,7 +368,7 @@ class _FiltersPanelState extends State<FiltersPanel> {
         child: InkWell(
           onTap: () => _pickHue(context, key, params),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               border: Border.all(color: t.panelBorder),

@@ -127,11 +127,22 @@ List<Dab> generateDabs(
   int color, {
   int seed = 1,
   double pressureGamma = 1,
+  double fadeInPx = 0,
+  double fadeOutPx = 0,
 }) {
   if (pts.isEmpty) return const [];
   final rnd = math.Random(seed);
   final spacing = math.max(0.8, baseSize * brush.spacing);
   final sampled = resample(pts, spacing);
+  // Arc length from the stroke start, used for the fade in / fade out taper.
+  final cum = List<double>.filled(sampled.length, 0.0);
+  for (var i = 1; i < sampled.length; i++) {
+    final dx = sampled[i].x - sampled[i - 1].x;
+    final dy = sampled[i].y - sampled[i - 1].y;
+    cum[i] = cum[i - 1] + math.sqrt(dx * dx + dy * dy);
+  }
+  final total = sampled.isEmpty ? 0.0 : cum.last;
+  final fading = total > 0 && (fadeInPx > 0 || fadeOutPx > 0);
   final cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
   final hsv = ColorX.rgbToHsv(cr, cg, cb);
   final dabs = <Dab>[];
@@ -163,14 +174,25 @@ List<Dab> generateDabs(
     var op = brush.opacity * opacityMul;
     if (brush.pressureOpacity) op *= 0.15 + 0.85 * pr;
     op *= 1 + (rnd.nextDouble() * 2 - 1) * brush.opacityJitter;
+    var taper = 1.0;
+    if (fading) {
+      var f = 1.0;
+      if (fadeInPx > 0) f = math.min(f, cum[i] / fadeInPx);
+      if (fadeOutPx > 0) f = math.min(f, (total - cum[i]) / fadeOutPx);
+      f = f.clamp(0.0, 1.0).toDouble();
+      // Fade in/out: opacity goes to 0 at the ends, width tapers to 15%.
+      op *= f;
+      taper = 0.15 + 0.85 * f;
+    }
     op = op.clamp(0.0, 1.0);
+    final drawSize = math.max(1.0, size * taper);
     var r = cr, g = cg, b = cb;
     if (brush.colorJitter > 0) {
       final h = hsv[0] + (rnd.nextDouble() * 2 - 1) * brush.colorJitter;
       final rgb = ColorX.hsvToRgb(h, hsv[1], hsv[2]);
       r = rgb[0]; g = rgb[1]; b = rgb[2];
     }
-    dabs.add(Dab(x, y, size, angle, op, r, g, b, getSprite(brush, size)));
+    dabs.add(Dab(x, y, drawSize, angle, op, r, g, b, getSprite(brush, drawSize)));
   }
   return dabs;
 }

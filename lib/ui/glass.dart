@@ -1,9 +1,10 @@
-import 'dart:ui';
-
 import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
+/// Flat, crisp surface: a solid (or barely translucent) fill, a 1px hairline
+/// border and one soft shadow. No backdrop blur and no sheen gradients, so
+/// the canvas behind a panel never bleeds into it.
 class GlassPanel extends StatelessWidget {
   const GlassPanel({
     super.key,
@@ -23,29 +24,23 @@ class GlassPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(radius),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: Px.blur, sigmaY: Px.blur),
-        child: Container(
-          padding: padding,
-          decoration: BoxDecoration(
-            color: tint ?? t.panel,
-            borderRadius: BorderRadius.circular(radius),
-            border: border
-                ? Border.all(color: t.panelBorder, width: 1)
-                : null,
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 32,
-                offset: const Offset(0, 12),
-              ),
-            ],
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: tint ?? t.panel,
+        borderRadius: BorderRadius.circular(radius),
+        border: border
+            ? Border.all(color: t.panelBorder, width: 1)
+            : null,
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.12),
+            blurRadius: 12,
+            offset: const Offset(0, 3),
           ),
-          child: child,
-        ),
+        ],
       ),
+      child: child,
     );
   }
 }
@@ -74,8 +69,8 @@ class GlassCircle extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Px.of(context);
     final button = AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      curve: Curves.easeOutCubic,
+      duration: const Duration(milliseconds: 150),
+      curve: Curves.easeOut,
       width: size,
       height: size,
       decoration: BoxDecoration(
@@ -84,19 +79,11 @@ class GlassCircle extends StatelessWidget {
         border: Border.all(
           color: selected ? Colors.transparent : t.panelBorder,
         ),
-        boxShadow: selected
-            ? [
-                BoxShadow(
-                  color: t.glow.withValues(alpha: 0.45),
-                  blurRadius: 18,
-                ),
-              ]
-            : null,
       ),
       child: Icon(
         icon,
         size: iconSize,
-        color: color ?? (selected ? t.pill : t.text),
+        color: color ?? (selected ? t.onAccent : t.text),
       ),
     );
     final wrapped = tooltip != null
@@ -136,12 +123,18 @@ class PxPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
+    final Color fill = selected
+        ? t.accent
+        : filled
+            ? t.pill
+            : t.panel;
+    final Color fg = selected
+        ? t.onAccent
+        : filled
+            ? t.pillText
+            : t.text;
     return Material(
-      color: selected
-          ? t.accent
-          : filled
-              ? t.pill
-              : t.panel,
+      color: fill,
       borderRadius: BorderRadius.circular(999),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -153,22 +146,19 @@ class PxPill extends StatelessWidget {
           ),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            border: filled ? null : Border.all(color: t.panelBorder),
+            border: filled || selected ? null : Border.all(color: t.panelBorder),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[
-                Icon(icon,
-                    size: small ? 14 : 16,
-                    color: selected ? t.pill : t.pillText),
+                Icon(icon, size: small ? 14 : 16, color: fg),
                 const SizedBox(width: 8),
               ],
               Text(
                 label,
                 style: Px.body(context, small ? 12 : 14,
-                    weight: FontWeight.w600,
-                    color: selected ? t.pill : t.pillText),
+                    weight: FontWeight.w600, color: fg),
               ),
             ],
           ),
@@ -256,7 +246,7 @@ class _SliderPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final cy = size.height / 2;
     final track = Paint()
-      ..color = t.panelBorder
+      ..color = t.text.withValues(alpha: 0.18)
       ..strokeWidth = 4
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(Offset(0, cy), Offset(size.width, cy), track);
@@ -266,15 +256,14 @@ class _SliderPainter extends CustomPainter {
       ..strokeCap = StrokeCap.round;
     canvas.drawLine(Offset(0, cy), Offset(size.width * f, cy), active);
     final knob = Offset(size.width * f, cy);
+    canvas.drawCircle(knob, 7, Paint()..color = t.text);
     canvas.drawCircle(
         knob,
-        10,
+        7,
         Paint()
-          ..color = t.glow.withValues(alpha: 0.35)
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 8));
-    canvas.drawCircle(knob, 7, Paint()..color = t.text);
-    canvas.drawCircle(knob, 7,
-        Paint()..color = t.accent..style = PaintingStyle.stroke..strokeWidth = 2);
+          ..color = t.accent
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 2);
   }
 
   @override
@@ -312,7 +301,7 @@ class PxSegmented extends StatelessWidget {
             GestureDetector(
               onTap: () => onChanged(i),
               child: AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: const Duration(milliseconds: 150),
                 padding: const EdgeInsets.symmetric(
                     horizontal: 14, vertical: 8),
                 decoration: BoxDecoration(
@@ -325,14 +314,14 @@ class PxSegmented extends StatelessWidget {
                     if (icons != null) ...[
                       Icon(icons![i],
                           size: 14,
-                          color: i == index ? t.pill : t.muted),
+                          color: i == index ? t.onAccent : t.muted),
                       const SizedBox(width: 6),
                     ],
                     Text(
                       labels[i],
                       style: Px.body(context, 12,
                           weight: FontWeight.w600,
-                          color: i == index ? t.pill : t.muted),
+                          color: i == index ? t.onAccent : t.muted),
                     ),
                   ],
                 ),

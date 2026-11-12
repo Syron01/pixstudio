@@ -12,6 +12,7 @@ import '../engine/dabs.dart';
 import '../engine/document.dart';
 import '../engine/fill.dart';
 import '../engine/filters.dart';
+import '../engine/rulers.dart';
 import '../engine/selection.dart';
 import '../engine/transform.dart';
 import 'persistence.dart';
@@ -22,7 +23,57 @@ enum SelectShape { rect, ellipse, lasso, wand }
 
 enum ShapeKind { line, rect, ellipse, star }
 
-enum RulerKind { none, line, symmetry }
+/// Drawing rulers. Appended values only: the UI indexes by position.
+enum RulerKind {
+  none,
+  line,
+  symmetry, // N-fold radial (rotational) symmetry
+  circle, // strokes snap to a circle around [EditorController.rulerCenter]
+  ellipse, // strokes snap to an ellipse
+  mirror, // reflect across a vertical and/or horizontal line
+  kaleidoscope, // dihedral: N rotations plus N mirror images
+  vanishing, // 1-point perspective: strokes snap to rays from a vanishing point
+}
+
+/// Which mirror lines a [RulerKind.mirror] ruler uses.
+enum MirrorAxis { vertical, horizontal, both }
+
+/// Stabilizer behaviour. Real-time smooths as you draw (adds lag). Post-
+/// correction draws the raw path and smooths it when the stroke ends.
+enum StabilizerMode { realtime, postCorrection }
+
+/// What the fill tool samples when it decides where the fill goes.
+enum FillReference { currentLayer, allLayers }
+
+/// Geometry a canvas needs to draw the active ruler guides. All values are in
+/// canvas (document) pixels.
+class RulerGuide {
+  const RulerGuide({
+    required this.kind,
+    required this.center,
+    required this.radii,
+    required this.axis,
+    required this.count,
+  });
+
+  final RulerKind kind;
+
+  /// Circle/ellipse centre, mirror-axis origin, radial centre, or the
+  /// vanishing point for [RulerKind.vanishing].
+  final Offset center;
+
+  /// Semi-axes for circle/ellipse. For a circle both are equal.
+  final Size radii;
+
+  /// Mirror lines used by [RulerKind.mirror].
+  final MirrorAxis axis;
+
+  /// Symmetry count for symmetry/kaleidoscope, guide count for vanishing.
+  final int count;
+}
+
+/// Fixed pressure used when pressure sensitivity is switched off.
+const double kFixedPressure = 0.7;
 
 class EditorController extends ChangeNotifier {
   EditorController({
@@ -41,6 +92,9 @@ class EditorController extends ChangeNotifier {
   double brushSize = 24;
   double brushOpacity = 1;
   int stabilizer = 2;
+  StabilizerMode stabilizerMode = StabilizerMode.realtime;
+  bool fadeIn = false;
+  bool fadeOut = false;
   bool pressureEnabled = true;
   double pressureGamma = 1;
   Color color = const Color(0xFF2A2622);
@@ -56,11 +110,18 @@ class EditorController extends ChangeNotifier {
   int wandTolerance = 32;
   int fillTolerance = 32;
   bool fillContiguous = true;
+  FillReference fillReference = FillReference.currentLayer;
+  int fillGapClose = 0;
+  bool fillAntialias = true;
   ShapeKind shapeKind = ShapeKind.rect;
   bool shapeFill = false;
   double shapeWidth = 6;
   RulerKind ruler = RulerKind.none;
   int symmetryAxes = 2;
+  MirrorAxis rulerMirrorAxis = MirrorAxis.vertical;
+  int vanishingGuides = 24;
+  Offset? _rulerCenter;
+  Size? _rulerRadii;
   bool grid = false;
   bool mirror = false;
 
@@ -78,6 +139,9 @@ class EditorController extends ChangeNotifier {
   Raster? selection;
   List<Offset> selectionBoundary = [];
 
+  /// Colour sampled by an in-progress long-press eyedropper, or null.
+  Color? quickPickColor;
+
   bool transforming = false;
   Affine transform = const Affine.identity();
   Raster? _transformSource;
@@ -86,7 +150,7 @@ class EditorController extends ChangeNotifier {
   double _fps = 8;
   double get fps => _fps;
   set fps(double v) {
-    _fps = v.clamp(1, 60);
+    _fps = math.min(60.0, math.max(1.0, v));
     if (playing) {
       _playTimer?.cancel();
       _startPlayTimer();
@@ -106,12 +170,16 @@ class EditorController extends ChangeNotifier {
   int tick = 0;
   Timer? _saveTimer;
   bool _dirty = false;
+  bool _disposed = false;
+  Future<void> _saveChain = Future.value();
   bool _strokeActive = false;
   final List<StrokePoint> _pts = [];
+  final List<StrokePoint> _raw = [];
   late Stabilizer _stab;
   int _seed = 1;
   Offset? _moveLast;
   Offset? _downAt;
+  ToolType? _quickPickPrevTool;
 
   void notify() {
     tick++;
@@ -119,6 +187,48 @@ class EditorController extends ChangeNotifier {
   }
 
   void toast(String m) => onToast?.call(m);
+
+  // ---------- rulers ----------
+  /// Ruler centre in canvas pixels. Defaults to the canvas centre.
+  Offset get rulerCenter =>
+      _rulerCenter ?? Offset(doc.width / 2, doc.height / 2);
+
+  /// Ellipse semi-axes in canvas pixels. Defaults to 30% of the short side.
+  Size get rulerRadii {
+    if (_rulerRadii != null) return _rulerRadii!;
+    final r = math.min(doc.width, doc.height) * 0.3;
+    return Size(r, r);
+  }
+
+  RulerKind get rulerKind => ruler;
+
+  /// What a canvas should draw for the current ruler.
+  RulerGuide get rulerGuide => RulerGuide(
+        kind: ruler,
+        center: rulerCenter,
+        radii: rulerRadii,
+        axis: rulerMirrorAxis,
+        count: ruler == RulerKind.vanishing ? vanishingGuides : symmetryAxes,
+      );
+
+  /// Updates ruler geometry. [resetCenter] puts the centre back on the canvas
+  /// middle. Radii are clamped to at least 4px.
+  void setRulerGeometry({
+    Offset? center,
+    Size? radii,
+    bool resetCenter = false,
+    MirrorAxis? mirrorAxis,
+    int? guides,
+  }) {
+    if (resetCenter) _rulerCenter = null;
+    if (center != null) _rulerCenter = center;
+    if (radii != null) {
+      _rulerRadii = Size(math.max(4.0, radii.width), math.max(4.0, radii.height));
+    }
+    if (mirrorAxis != null) rulerMirrorAxis = mirrorAxis;
+    if (guides != null) vanishingGuides = math.min(96, math.max(4, guides));
+    notify();
+  }
 
   // ---------- view ----------
   void fitView() {
@@ -167,6 +277,14 @@ class EditorController extends ChangeNotifier {
           : brushById('eraser_hard'))
       : brush;
 
+  /// Pressure used for a stroke point. With pressure off every point gets the
+  /// same fixed value, so size and opacity do not follow the pen.
+  double _pressureFor(double p) =>
+      pressureEnabled ? p.clamp(0.0, 1.0).toDouble() : kFixedPressure;
+
+  StrokePoint _strokePoint(Offset c, double pressure) =>
+      StrokePoint(c.dx, c.dy, _pressureFor(pressure));
+
   void pointerDown(Offset canvas, double pressure) {
     _downAt = canvas;
     switch (tool) {
@@ -181,9 +299,11 @@ class EditorController extends ChangeNotifier {
         _strokeActive = true;
         _stab = Stabilizer(stabilizer);
         _seed = DateTime.now().microsecondsSinceEpoch & 0xffff;
+        _raw.clear();
         _pts.clear();
-        _pts.add(_stab.feed(StrokePoint(canvas.dx, canvas.dy,
-            pressureEnabled ? pressure : 0.7)));
+        final p0 = _strokePoint(canvas, pressure);
+        _raw.add(p0);
+        _pts.add(stabilizerMode == StabilizerMode.realtime ? _stab.feed(p0) : p0);
         liveBrush = effectiveBrush;
         liveDabs = _genDabs();
         notify();
@@ -221,8 +341,9 @@ class EditorController extends ChangeNotifier {
     switch (tool) {
       case ToolType.brush:
       case ToolType.eraser:
-        _pts.add(_stab.feed(StrokePoint(canvas.dx, canvas.dy,
-            pressureEnabled ? pressure : 0.7)));
+        final p = _strokePoint(canvas, pressure);
+        _raw.add(p);
+        _pts.add(stabilizerMode == StabilizerMode.realtime ? _stab.feed(p) : p);
         liveDabs = _genDabs();
         notify();
       case ToolType.move:
@@ -259,10 +380,12 @@ class EditorController extends ChangeNotifier {
       case ToolType.brush:
       case ToolType.eraser:
         final layer = doc.activeLayer;
-        final dabs = _withSymmetry(liveDabs);
+        // Commit regenerates the dabs so post-correction and fade-out apply.
+        final dabs = _genDabs(commit: true);
         stampDabs(layer.raster, dabs, liveBrush!,
             mask: selection, alphaLock: layer.alphaLock);
         layer.bump();
+        _raw.clear();
         liveDabs = [];
         liveBrush = null;
         _afterCommit();
@@ -286,6 +409,7 @@ class EditorController extends ChangeNotifier {
   void cancelStroke() {
     _strokeActive = false;
     _pts.clear();
+    _raw.clear();
     liveDabs = [];
     liveBrush = null;
     liveShape = null;
@@ -295,33 +419,81 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
-  List<Dab> _genDabs() {
+  /// Builds the dabs for the current stroke. [commit] is true when the stroke
+  /// is finished: post-correction smoothing and fade-out only apply then.
+  List<Dab> _genDabs({bool commit = false}) {
     var pts = _pts;
-    if (ruler == RulerKind.line && pts.length > 1) {
-      pts = [pts.first, pts.last];
+    if (commit &&
+        stabilizerMode == StabilizerMode.postCorrection &&
+        stabilizer > 0) {
+      pts = smoothPathCentered(_raw, stabilizer);
     }
-    return generateDabs(pts, effectiveBrush, brushSize, brushOpacity,
+    pts = _rulerPoints(pts);
+    final fadeLen = math.max(4.0, brushSize * 4);
+    final dabs = generateDabs(pts, effectiveBrush, brushSize, brushOpacity,
         color.toARGB32(),
-        seed: _seed, pressureGamma: pressureGamma);
+        seed: _seed,
+        pressureGamma: pressureGamma,
+        fadeInPx: fadeIn ? fadeLen : 0,
+        fadeOutPx: commit && fadeOut ? fadeLen : 0);
+    return _rulerDabs(dabs);
   }
 
-  List<Dab> _withSymmetry(List<Dab> dabs) {
-    if (ruler != RulerKind.symmetry || symmetryAxes < 2) return dabs;
-    final cx = doc.width / 2, cy = doc.height / 2;
-    final out = <Dab>[];
-    for (final d in dabs) {
-      out.add(d);
-      for (var k = 1; k < symmetryAxes; k++) {
-        final a = 2 * math.pi * k / symmetryAxes;
-        final cos = math.cos(a), sin = math.sin(a);
-        final dx = d.x - cx, dy = d.y - cy;
-        out.add(Dab(cx + dx * cos - dy * sin, cy + dx * sin + dy * cos,
-            d.size, d.angle + a * 180 / math.pi, d.opacity, d.r, d.g, d.b, d.sprite));
-        out.add(Dab(cx + dx * cos + dy * sin, cy + dx * sin - dy * cos,
-            d.size, -d.angle + a * 180 / math.pi, d.opacity, d.r, d.g, d.b, d.sprite));
-      }
+  /// Constrains stroke points to the active ruler's guide.
+  List<StrokePoint> _rulerPoints(List<StrokePoint> pts) {
+    switch (ruler) {
+      case RulerKind.line:
+        if (pts.length > 1) return [pts.first, pts.last];
+        return pts;
+      case RulerKind.circle:
+      case RulerKind.ellipse:
+        final c = rulerCenter;
+        final radii = rulerRadii;
+        final rx = radii.width;
+        final ry = ruler == RulerKind.circle ? radii.width : radii.height;
+        return [
+          for (final p in pts)
+            _withOffset(p, projectOntoEllipse(p.offset, c, rx, ry)),
+        ];
+      case RulerKind.vanishing:
+        final vp = rulerCenter;
+        return [
+          for (final p in pts)
+            _withOffset(p, snapToVanishingRay(p.offset, vp, vanishingGuides)),
+        ];
+      case RulerKind.none:
+      case RulerKind.symmetry:
+      case RulerKind.mirror:
+      case RulerKind.kaleidoscope:
+        return pts;
     }
-    return out;
+  }
+
+  static StrokePoint _withOffset(StrokePoint p, Offset o) =>
+      StrokePoint(o.dx, o.dy, p.pressure);
+
+  /// Expands dabs by the symmetry group of the active ruler.
+  List<Dab> _rulerDabs(List<Dab> dabs) {
+    final c = rulerCenter;
+    switch (ruler) {
+      case RulerKind.symmetry:
+        return applySymOps(dabs, c, rotationalOps(symmetryAxes));
+      case RulerKind.kaleidoscope:
+        return applySymOps(dabs, c, kaleidoscopeOps(symmetryAxes));
+      case RulerKind.mirror:
+        final ops = switch (rulerMirrorAxis) {
+          MirrorAxis.vertical => reflectionOps(vertical: true, horizontal: false),
+          MirrorAxis.horizontal => reflectionOps(vertical: false, horizontal: true),
+          MirrorAxis.both => reflectionOps(vertical: true, horizontal: true),
+        };
+        return applySymOps(dabs, c, ops);
+      case RulerKind.none:
+      case RulerKind.line:
+      case RulerKind.circle:
+      case RulerKind.ellipse:
+      case RulerKind.vanishing:
+        return dabs;
+    }
   }
 
   void _shiftLayer(PaintLayer layer, int dx, int dy) {
@@ -354,43 +526,103 @@ class EditorController extends ChangeNotifier {
     final x = at.dx.floor().clamp(0, doc.width - 1);
     final y = at.dy.floor().clamp(0, doc.height - 1);
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
-    final job = FillJob(Uint8List.fromList(layer.raster.bytes), doc.width,
-        doc.height, x, y, color.toARGB32(), fillTolerance, fillContiguous);
-    final res = await compute(runFill, job);
-    if (selection != null) {
-      for (var i = 3; i < res.bytes.length; i += 4) {
-        final m = selection!.bytes[i];
-        if (m == 0) {
-          res.bytes[i - 3] = layer.raster.bytes[i - 3];
-          res.bytes[i - 2] = layer.raster.bytes[i - 2];
-          res.bytes[i - 1] = layer.raster.bytes[i - 1];
-          res.bytes[i] = layer.raster.bytes[i];
-        }
-      }
+    final allLayers = fillReference == FillReference.allLayers;
+    final job = FillJob(
+        allLayers ? Uint8List(0) : Uint8List.fromList(layer.raster.bytes),
+        doc.width,
+        doc.height,
+        x,
+        y,
+        color.toARGB32(),
+        fillTolerance,
+        fillContiguous,
+        reference: allLayers ? composite().bytes : null,
+        gapClose: fillGapClose,
+        antialias: fillAntialias);
+    final mask = await compute(fillMask, job);
+    if (mask.isEmpty) return;
+    final sel = selection;
+    final argb = color.toARGB32();
+    final fr = (argb >> 16) & 255, fg = (argb >> 8) & 255, fb = argb & 255;
+    final fa = (argb >> 24) & 255;
+    final cov = mask.coverage;
+    final raster = layer.raster;
+    for (var p = 0; p < cov.length; p++) {
+      var a = cov[p];
+      if (a == 0) continue;
+      if (sel != null) a = a * sel.bytes[p * 4 + 3] ~/ 255;
+      if (a == 0) continue;
+      if (layer.alphaLock && raster.bytes[p * 4 + 3] == 0) continue;
+      final alpha = a * fa ~/ 255;
+      if (alpha == 0) continue;
+      raster.blendPixel(p % doc.width, p ~/ doc.width, fr, fg, fb, alpha);
     }
-    layer.raster.bytes.setAll(0, res.bytes);
     layer.bump();
     _afterCommit();
   }
 
-  void _doPick(Offset at) {
-    final comp = composite();
+  /// Colour of the visible composite at [at], or null when that pixel is
+  /// fully transparent. With [fromActiveLayer] it samples only the active layer.
+  Color? pickColorAt(Offset at, {bool fromActiveLayer = false}) {
+    final src = fromActiveLayer ? doc.activeLayer.raster : composite();
     final x = at.dx.floor().clamp(0, doc.width - 1);
     final y = at.dy.floor().clamp(0, doc.height - 1);
-    final i = comp.idx(x, y);
-    setColor(Color.fromARGB(comp.bytes[i + 3], comp.bytes[i], comp.bytes[i + 1],
-        comp.bytes[i + 2]));
+    final i = src.idx(x, y);
+    final a = src.bytes[i + 3];
+    if (a == 0) return null;
+    return Color.fromARGB(a, src.bytes[i], src.bytes[i + 1], src.bytes[i + 2]);
+  }
+
+  void _doPick(Offset at) {
+    final c = pickColorAt(at);
+    if (c == null) {
+      toast('Nothing to pick here');
+      return;
+    }
+    setColor(c);
+  }
+
+  /// Starts a long-press eyedropper. The tool becomes picker until
+  /// [endQuickPick]. Samples the colour under [at] right away.
+  void startQuickPick(Offset at) {
+    if (transforming || _strokeActive) return;
+    _quickPickPrevTool ??= tool;
+    tool = ToolType.picker;
+    updateQuickPick(at);
+  }
+
+  /// Moves the long-press eyedropper sample point (drag while held).
+  void updateQuickPick(Offset at) {
+    if (_quickPickPrevTool == null) return;
+    final c = pickColorAt(at);
+    if (c != null) {
+      quickPickColor = c;
+      color = c;
+    }
+    notify();
+  }
+
+  /// Ends the long-press eyedropper. Records the picked colour in recents and
+  /// restores the tool that was active before.
+  void endQuickPick() {
+    final prev = _quickPickPrevTool;
+    if (prev == null) return;
+    _quickPickPrevTool = null;
+    if (quickPickColor != null) setColor(color);
+    quickPickColor = null;
+    tool = prev;
+    notify();
   }
 
   void _commitSelect(Offset at) {
     Raster? m;
     switch (selectShape) {
       case SelectShape.rect:
-        if (liveSelect != null && liveSelect!.width > 2) {
+        if (liveSelect != null && _isDragArea(liveSelect!)) {
           m = rectMask(doc.width, doc.height, liveSelect!);
         }
       case SelectShape.ellipse:
-        if (liveSelect != null && liveSelect!.width > 2) {
+        if (liveSelect != null && _isDragArea(liveSelect!)) {
           m = ellipseMask(doc.width, doc.height, liveSelect!);
         }
       case SelectShape.lasso:
@@ -406,9 +638,15 @@ class EditorController extends ChangeNotifier {
     if (m != null && !maskIsEmpty(m)) {
       selection = m;
       selectionBoundary = maskBoundary(m);
+    } else {
+      // A tap that selects nothing deselects, as in most paint apps.
+      selection = null;
+      selectionBoundary = [];
     }
     notify();
   }
+
+  static bool _isDragArea(Rect r) => r.width >= 2 && r.height >= 2;
 
   void selectAll() {
     selection = rectMask(doc.width, doc.height,
@@ -417,14 +655,21 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
+  /// Removes the selection (no pixels change).
+  void deselect() => clearSelection();
+
   void clearSelection() {
     selection = null;
     selectionBoundary = [];
     notify();
   }
 
+  /// Inverts the selection. With no selection this selects everything.
   void invertSelection() {
-    if (selection == null) return;
+    if (selection == null) {
+      selectAll();
+      return;
+    }
     invertMask(selection!);
     selectionBoundary = maskBoundary(selection!);
     notify();
@@ -437,6 +682,7 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
+  /// Erases the selected pixels on the active layer ("clear" content).
   void deleteSelected() {
     final layer = doc.activeLayer;
     if (selection == null || layer.locked) return;
@@ -729,6 +975,7 @@ class EditorController extends ChangeNotifier {
 
   void renameLayer(String name) {
     doc.activeLayer.name = name;
+    _markDirty();
     notify();
   }
 
@@ -833,11 +1080,16 @@ class EditorController extends ChangeNotifier {
 
   void _afterCommit() {
     doc.touch();
-    _dirty = true;
     _captureTimelapse();
+    _markDirty();
+    notify();
+  }
+
+  /// Flags unsaved changes and (re)starts the autosave debounce.
+  void _markDirty() {
+    _dirty = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(seconds: 2), saveNow);
-    notify();
   }
 
   void _captureTimelapse() {
@@ -849,24 +1101,41 @@ class EditorController extends ChangeNotifier {
     if (timelapseFrames.length > 900) timelapseFrames.removeAt(0);
   }
 
-  Future<void> saveNow() async {
+  /// Saves the project if there are unsaved changes. Saves run one at a time,
+  /// in order. The dirty flag clears only once the save has started, and a
+  /// failed save sets it again, so the next change or call retries. Never
+  /// throws.
+  Future<void> saveNow() {
+    _saveChain = _saveChain.then((_) => _saveOnce());
+    return _saveChain;
+  }
+
+  Future<void> _saveOnce() async {
     if (!_dirty) return;
+    // Clear the flag and snapshot in one synchronous block, so any edit made
+    // after this point sets the flag again and gets saved next time.
     _dirty = false;
-    final comp = composite(white: true);
-    final thumb = comp.resized(256, (doc.height * 256 / doc.width).round().clamp(1, 256));
-    await store.save(doc, projectId, thumbnail: thumb);
+    try {
+      final comp = composite(white: true);
+      final thumb = comp.resized(
+          256, (doc.height * 256 / doc.width).round().clamp(1, 256));
+      await store.save(doc, projectId, thumbnail: thumb);
+    } catch (_) {
+      _dirty = true;
+      if (!_disposed) toast('Autosave failed. Changes are kept and will retry.');
+    }
   }
 
   void undoAction() {
     if (undo.undo(doc) != null) {
-      _dirty = true;
+      _markDirty();
       notify();
     }
   }
 
   void redoAction() {
     if (undo.redo(doc) != null) {
-      _dirty = true;
+      _markDirty();
       notify();
     }
   }
@@ -914,8 +1183,11 @@ class EditorController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _playTimer?.cancel();
     _saveTimer?.cancel();
+    // Flush unsaved work instead of dropping it with the timer.
+    if (_dirty) unawaited(saveNow());
     super.dispose();
   }
 }

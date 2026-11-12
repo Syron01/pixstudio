@@ -1,14 +1,17 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../state/editor_controller.dart';
 import '../glass.dart';
 import '../l10n.dart';
+import '../theme.dart';
 
+/// Desktop: horizontal size / opacity / stabilizer dock.
 class SliderDock extends StatelessWidget {
-  const SliderDock({super.key, required this.c, this.vertical = false});
+  const SliderDock({super.key, required this.c});
 
   final EditorController c;
-  final bool vertical;
 
   @override
   Widget build(BuildContext context) {
@@ -16,7 +19,7 @@ class SliderDock extends StatelessWidget {
       radius: 24,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
       child: SizedBox(
-        width: vertical ? 180 : 240,
+        width: 240,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -58,4 +61,164 @@ class SliderDock extends StatelessWidget {
       ),
     );
   }
+}
+
+/// Phone: vertical brush size and opacity sliders on the left edge.
+/// Size is mapped logarithmically so small brushes stay reachable.
+class QuickSliders extends StatelessWidget {
+  const QuickSliders({super.key, required this.c});
+
+  final EditorController c;
+
+  static const double _maxSize = 400;
+
+  static double _sizeToT(double s) =>
+      (math.log(s.clamp(1, _maxSize)) / math.log(_maxSize)).clamp(0.0, 1.0);
+
+  static double _tToSize(double t) =>
+      math.pow(_maxSize, t.clamp(0.0, 1.0)).toDouble().clamp(1.0, _maxSize);
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    final size = c.brushSize.toDouble();
+    return SizedBox(
+      width: 64,
+      child: GlassPanel(
+        radius: 22,
+        padding: const EdgeInsets.fromLTRB(8, 10, 8, 10),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${size.round()}',
+                    textAlign: TextAlign.center,
+                    style: Px.body(context, 10, color: t.muted),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${(c.brushOpacity * 100).round()}',
+                    textAlign: TextAlign.center,
+                    style: Px.body(context, 10, color: t.muted),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Expanded(
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _VSlider(
+                      value: _sizeToT(size),
+                      onChanged: (v) {
+                        c.brushSize = _tToSize(v);
+                        c.notify();
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: _VSlider(
+                      value: c.brushOpacity.clamp(0.01, 1.0),
+                      onChanged: (v) {
+                        c.brushOpacity = v.clamp(0.01, 1.0);
+                        c.notify();
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(child: Icon(Icons.circle, size: 10, color: t.muted)),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Icon(Icons.opacity_rounded, size: 14, color: t.muted),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Flat vertical slider: thin track, accent fill up to a round knob.
+class _VSlider extends StatelessWidget {
+  const _VSlider({required this.value, required this.onChanged});
+
+  final double value; // 0..1, bottom is 0
+  final ValueChanged<double> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    return LayoutBuilder(
+      builder: (context, cs) {
+        final h = cs.maxHeight;
+        void set(double dy) {
+          if (h <= 0) return;
+          onChanged((1 - dy / h).clamp(0.0, 1.0));
+        }
+
+        return GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onVerticalDragStart: (d) => set(d.localPosition.dy),
+          onVerticalDragUpdate: (d) => set(d.localPosition.dy),
+          onTapDown: (d) => set(d.localPosition.dy),
+          child: CustomPaint(
+            size: Size.infinite,
+            painter: _VSliderPainter(value: value, tokens: t),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _VSliderPainter extends CustomPainter {
+  _VSliderPainter({required this.value, required this.tokens});
+
+  final double value;
+  final PxTokens tokens;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final cx = size.width / 2;
+    const knobR = 9.0;
+    final top = knobR;
+    final bottom = size.height - knobR;
+    final ky = bottom - (bottom - top) * value;
+    final track = Paint()
+      ..color = tokens.panelBorder
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx, top), Offset(cx, bottom), track);
+    final active = Paint()
+      ..color = tokens.accent
+      ..strokeWidth = 4
+      ..strokeCap = StrokeCap.round;
+    canvas.drawLine(Offset(cx, ky), Offset(cx, bottom), active);
+    canvas.drawCircle(Offset(cx, ky), knobR, Paint()..color = tokens.pill);
+    canvas.drawCircle(
+      Offset(cx, ky),
+      knobR,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..color = tokens.accent,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_VSliderPainter old) =>
+      old.value != value || old.tokens != tokens;
 }

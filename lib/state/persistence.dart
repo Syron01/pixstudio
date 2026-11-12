@@ -47,7 +47,9 @@ class ProjectMeta {
 }
 
 class ProjectStore {
-  ProjectStore({Directory? root}) : _root = root;
+  ProjectStore({Directory? root}) {
+    _root = root;
+  }
   Directory? _root;
 
   Future<Directory> root() async {
@@ -80,10 +82,35 @@ class ProjectStore {
     return File('${dir.path}/$id/thumb.png');
   }
 
+  /// Writes the project. The archive, metadata and thumbnail are encoded
+  /// synchronously before the first await, so the files always describe one
+  /// consistent state of [doc] even if it keeps changing during the write.
+  /// Each file is written to a temp file and renamed into place, so a crash
+  /// mid-save never leaves a truncated project behind.
   Future<void> save(PaintDocument doc, String id, {Raster? thumbnail}) async {
+    final zip = _encodeArchive(doc);
+    final meta = utf8.encode(jsonEncode(ProjectMeta(
+      id: id,
+      name: doc.name,
+      width: doc.width,
+      height: doc.height,
+      created: doc.created,
+      modified: DateTime.now(),
+      frameCount: doc.frames.length,
+    ).toJson()));
+    final thumbBytes = thumbnail?.encodePng();
+
     final dir = await root();
     final pdir = Directory('${dir.path}/$id');
     if (!await pdir.exists()) await pdir.create(recursive: true);
+    await _writeAtomic(File('${pdir.path}/project.pix'), zip);
+    await _writeAtomic(File('${pdir.path}/meta.json'), meta);
+    if (thumbBytes != null) {
+      await _writeAtomic(File('${pdir.path}/thumb.png'), thumbBytes);
+    }
+  }
+
+  static List<int> _encodeArchive(PaintDocument doc) {
     final archive = Archive();
     final manifest = <String, dynamic>{
       'name': doc.name,
@@ -118,29 +145,23 @@ class ProjectStore {
         archive.addFile(ArchiveFile('${l.id}.png', png.length, png));
       }
     }
-    final zip = ZipEncoder().encode(archive);
-    await File('${pdir.path}/project.pix').writeAsBytes(zip, flush: true);
-    await File('${pdir.path}/meta.json').writeAsString(
-        jsonEncode(ProjectMeta(
-          id: id,
-          name: doc.name,
-          width: doc.width,
-          height: doc.height,
-          created: doc.created,
-          modified: DateTime.now(),
-          frameCount: doc.frames.length,
-        ).toJson()),
-        flush: true);
-    if (thumbnail != null) {
-      await File('${pdir.path}/thumb.png')
-          .writeAsBytes(thumbnail.encodePng(), flush: true);
-    }
+    return ZipEncoder().encode(archive);
+  }
+
+  static Future<void> _writeAtomic(File target, List<int> bytes) async {
+    final tmp = File('${target.path}.tmp');
+    await tmp.writeAsBytes(bytes, flush: true);
+    await tmp.rename(target.path);
   }
 
   Future<PaintDocument?> load(String id) async {
     final dir = await root();
-    final file = File('${dir.path}/$id/project.pix');
-    if (!await file.exists()) return null;
+    var file = File('${dir.path}/$id/project.pix');
+    if (!await file.exists()) {
+      // A save that crashed after writing the temp file but before the rename.
+      file = File('${dir.path}/$id/project.pix.tmp');
+      if (!await file.exists()) return null;
+    }
     final archive = ZipDecoder().decodeBytes(await file.readAsBytes());
     final manifestEntry = archive.findFile('manifest.json');
     if (manifestEntry == null) return null;

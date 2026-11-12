@@ -35,7 +35,7 @@ void setSize(WidgetTester tester, Size size) {
   tester.view.devicePixelRatio = 1;
 }
 
-/// Writes the current frame to test/shots/<name>.png.
+/// Writes the current frame to test/shots/`name`.png.
 Future<void> shot(WidgetTester tester, String name) async {
   await tester.pump(const Duration(milliseconds: 50));
   await tester.runAsync(() async {

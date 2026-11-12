@@ -29,6 +29,10 @@ class PxTokens {
   final Color danger;
   final Color canvasBg;
 
+  /// Text/icon color that reads well on top of [accent] (WCAG AA where the
+  /// palette allows it). Used for selected-state fills.
+  Color get onAccent => bestOn(accent);
+
   static const dark = PxTokens(
     bg: Color(0xFF161310),
     bgGlow: Color(0x33FF9EBB),
@@ -116,23 +120,84 @@ class PxThemeDef {
   final Color text;
 
   PxTokens tokens({bool glass = true, Color? accent}) {
-    final a = accent ?? this.accent;
-    final panelAlpha = glass ? (isDark ? 0.55 : 0.72) : (isDark ? 0.96 : 0.99);
+    // Surfaces are (nearly) opaque. There is no backdrop blur, so the canvas
+    // never smears into the panels; "glass" only means a hint of see-through.
+    final panelAlpha = glass ? (isDark ? 0.96 : 0.97) : 1.0;
+    final panel = surface.withValues(alpha: panelAlpha);
+    // Opaque composite of the panel over the page background. Contrast is
+    // enforced against this, so translucency cannot break WCAG AA.
+    final panelOpaque = Color.alphaBlend(panel, bg);
+    final edge = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF000000);
+    // Accent must be at least 3:1 against panels (UI component contrast).
+    final a = readableOn(accent ?? this.accent, [panelOpaque],
+        towards: edge, min: 3.0);
+    // Body text meets 4.5:1 on both the panel and the page background.
+    final body = readableOn(text, [panelOpaque, bg], towards: edge);
+    final muted = readableOn(
+      Color.lerp(body, bg, 0.42)!,
+      [panelOpaque, bg],
+      towards: body,
+    );
+    final pill = isDark ? surface : body;
+    final pillText = isDark ? body : bg;
     return PxTokens(
       bg: bg,
       bgGlow: a.withValues(alpha: isDark ? 0.20 : 0.25),
-      panel: surface.withValues(alpha: panelAlpha),
-      panelBorder: text.withValues(alpha: isDark ? 0.14 : 0.12),
-      text: text,
-      muted: Color.lerp(text, bg, 0.42)!,
+      panel: panel,
+      panelBorder: body.withValues(alpha: isDark ? 0.14 : 0.13),
+      text: body,
+      muted: muted,
       accent: a,
       glow: a,
-      pill: isDark ? surface : text,
-      pillText: isDark ? text : bg,
+      pill: pill,
+      pillText: readableOn(pillText, [pill]),
       danger: const Color(0xFFE4573D),
       canvasBg: Color.lerp(bg, text, isDark ? 0.06 : 0.07)!,
     );
   }
+}
+
+/// WCAG 2.x contrast ratio between two opaque colors (1.0 to 21.0).
+double contrastRatio(Color a, Color b) {
+  final la = a.computeLuminance();
+  final lb = b.computeLuminance();
+  final hi = la > lb ? la : lb;
+  final lo = la > lb ? lb : la;
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/// Picks whichever of a few high-contrast candidates reads best on [bg].
+Color bestOn(Color bg) {
+  const candidates = [Color(0xFFFFFFFF), Color(0xFF141210)];
+  var best = candidates.first;
+  var bestRatio = 0.0;
+  for (final c in candidates) {
+    final r = contrastRatio(c, bg);
+    if (r > bestRatio) {
+      bestRatio = r;
+      best = c;
+    }
+  }
+  return best;
+}
+
+/// Nudges [fg] toward [towards] until it reaches [min] contrast against every
+/// color in [over]. Returns [fg] unchanged if it already passes.
+Color readableOn(
+  Color fg,
+  List<Color> over, {
+  Color? towards,
+  double min = 4.5,
+}) {
+  final target = towards ?? bestOn(over.first);
+  bool ok(Color c) => over.every((b) => contrastRatio(c, b) >= min);
+  // Walk from fg toward the target and keep the first color that passes, so
+  // the result stays as close to fg as possible.
+  for (var k = 0.0; k <= 1.0001; k += 0.01) {
+    final c = Color.lerp(fg, target, k.clamp(0.0, 1.0))!;
+    if (ok(c)) return c;
+  }
+  return target;
 }
 
 class PxThemes {
