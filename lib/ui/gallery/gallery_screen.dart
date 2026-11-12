@@ -101,7 +101,9 @@ class _GalleryScreenState extends State<GalleryScreen>
     setState(() => _busy = true);
     try {
       await op();
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('PixStudio error: $e');
+      debugPrintStack(stackTrace: st);
       if (mounted) _toast(errorMessage);
     } finally {
       if (mounted) setState(() => _busy = false);

@@ -47,6 +47,7 @@ class ProjectMeta {
 }
 
 class ProjectStore {
+  ProjectStore({Directory? root}) : _root = root;
   Directory? _root;
 
   Future<Directory> root() async {

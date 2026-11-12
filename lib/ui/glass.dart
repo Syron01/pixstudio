@@ -373,7 +373,10 @@ Future<T?> showPxDialog<T>(BuildContext context, Widget child,
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: Padding(
           padding: const EdgeInsets.all(16),
-          child: GlassPanel(child: child),
+          child: Material(
+            type: MaterialType.transparency,
+            child: GlassPanel(child: child),
+          ),
         ),
       ),
     ),

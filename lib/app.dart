@@ -11,7 +11,10 @@ import 'ui/settings/settings_screen.dart';
 import 'ui/theme.dart';
 
 class PixStudioApp extends StatefulWidget {
-  const PixStudioApp({super.key});
+  const PixStudioApp({super.key, this.store});
+
+  /// Injectable for tests; defaults to the app-support directory store.
+  final ProjectStore? store;
 
   @override
   State<PixStudioApp> createState() => _PixStudioAppState();
@@ -19,8 +22,9 @@ class PixStudioApp extends StatefulWidget {
 
 class _PixStudioAppState extends State<PixStudioApp> {
   final SettingsController settings = SettingsController();
-  final ProjectStore store = ProjectStore();
+  late final ProjectStore store = widget.store ?? ProjectStore();
   late final LocaleModel locale = LocaleModel(settings.locale);
+  final GlobalKey<NavigatorState> _nav = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -42,8 +46,7 @@ class _PixStudioAppState extends State<PixStudioApp> {
     c.grid = settings.gridDefault;
     c.timelapseEnabled = settings.timelapseDefault;
     c.pressureEnabled = settings.pressureDefault;
-    Navigator.push(
-      context,
+    _nav.currentState!.push(
       MaterialPageRoute(
         builder: (_) => LocaleScope(
           model: locale,
@@ -58,6 +61,7 @@ class _PixStudioAppState extends State<PixStudioApp> {
     return LocaleScope(
       model: locale,
       child: MaterialApp(
+        navigatorKey: _nav,
         title: 'PixStudio',
         debugShowCheckedModeBanner: false,
         theme: Px.theme(settings.appearance),
@@ -76,8 +80,7 @@ class _PixStudioAppState extends State<PixStudioApp> {
           store: store,
           settings: settings,
           onOpen: _open,
-          onSettings: () => Navigator.push(
-            context,
+          onSettings: () => _nav.currentState!.push(
             MaterialPageRoute(
               builder: (_) => LocaleScope(
                 model: locale,
