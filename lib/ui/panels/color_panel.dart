@@ -349,8 +349,7 @@ class _ColorPanelState extends State<ColorPanel> {
       c.toast(tr(context, 'Already in palette'));
       return;
     }
-    c.palette = [...c.palette, c.color];
-    c.notify();
+    c.setPalette([...c.palette, c.color]);
   }
 
   Future<void> _removeFromPalette(int index) async {
@@ -407,8 +406,7 @@ class _ColorPanelState extends State<ColorPanel> {
       maxWidth: 360,
     );
     if (ok != true || !mounted) return;
-    c.palette = List<Color>.of(c.palette)..removeAt(index);
-    c.notify();
+    c.setPalette(List<Color>.of(c.palette)..removeAt(index));
   }
 
   @override

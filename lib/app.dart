@@ -46,6 +46,8 @@ class _PixStudioAppState extends State<PixStudioApp> {
     c.grid = settings.gridDefault;
     c.timelapseEnabled = settings.timelapseDefault;
     c.pressureEnabled = settings.pressureDefault;
+    if (settings.userPalette != null) c.palette = settings.userPalette!;
+    c.onPaletteChanged = settings.setPalette;
     _nav.currentState!.push(
       MaterialPageRoute(
         builder: (_) => LocaleScope(

@@ -405,11 +405,7 @@ class _LayersPanelState extends State<LayersPanel> {
       tr(context, 'Clear'),
     );
     if (!ok || !mounted) return;
-    // Snapshot the pixels first so undo restores them, then wipe the layer.
-    c.undo.push(UndoStack.capture(c.doc, changedLayers: [layer.id]));
-    layer.raster.bytes.fillRange(0, layer.raster.bytes.length, 0);
-    layer.bump();
-    c.notify();
+    c.clearLayer();
   }
 
   // ---------- widgets ----------
@@ -616,16 +612,23 @@ class _LayersPanelState extends State<LayersPanel> {
           style: Px.body(context, 12, weight: FontWeight.w700),
         ),
         const SizedBox(height: 10),
-        PxSlider(
-          value: active.opacity,
-          min: 0,
-          max: 1,
-          label: tr(context, 'Opacity'),
-          format: (v) => '${(v * 100).round()}%',
-          onChanged: (v) {
-            if ((v - active.opacity).abs() < 0.005) return;
-            c.updateLayerProps((l) => l.opacity = v);
-          },
+        // A drag is one undo step: the group opens on the first change and
+        // closes when the pointer lifts (or the gesture is cancelled).
+        Listener(
+          onPointerUp: (_) => c.endLayerPropsEdit(),
+          onPointerCancel: (_) => c.endLayerPropsEdit(),
+          child: PxSlider(
+            value: active.opacity,
+            min: 0,
+            max: 1,
+            label: tr(context, 'Opacity'),
+            format: (v) => '${(v * 100).round()}%',
+            onChanged: (v) {
+              if ((v - active.opacity).abs() < 0.005) return;
+              c.beginLayerPropsEdit();
+              c.updateLayerProps((l) => l.opacity = v);
+            },
+          ),
         ),
         const SizedBox(height: 10),
         Align(

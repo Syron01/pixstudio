@@ -87,6 +87,10 @@ class EditorController extends ChangeNotifier {
   final ProjectStore store;
   final UndoStack undo = UndoStack();
 
+  /// Pre-edit state of the open layer-property group, or null.
+  UndoEntry? _layerPropsGroup;
+  bool _layerPropsGroupUpdated = false;
+
   ToolType tool = ToolType.brush;
   BrushDef brush = kBrushCatalog.first;
   double brushSize = 24;
@@ -166,6 +170,9 @@ class EditorController extends ChangeNotifier {
 
   void Function(Offset at)? onRequestText;
   void Function(String message)? onToast;
+
+  /// Called with the new palette after [setPalette], so the app can persist it.
+  void Function(List<Color> palette)? onPaletteChanged;
 
   int tick = 0;
   Timer? _saveTimer;
@@ -257,11 +264,15 @@ class EditorController extends ChangeNotifier {
       p = Offset(p.dx * math.cos(r) - p.dy * math.sin(r),
           p.dx * math.sin(r) + p.dy * math.cos(r));
     }
-    return p / zoom + Offset(doc.width / 2, doc.height / 2);
+    p = p / zoom;
+    if (mirror) p = Offset(-p.dx, p.dy);
+    return p + Offset(doc.width / 2, doc.height / 2);
   }
 
   Offset canvasToScreen(Offset c) {
-    var p = (c - Offset(doc.width / 2, doc.height / 2)) * zoom;
+    var p = c - Offset(doc.width / 2, doc.height / 2);
+    if (mirror) p = Offset(-p.dx, p.dy);
+    p = p * zoom;
     if (rotation != 0) {
       final r = rotation * math.pi / 180;
       p = Offset(p.dx * math.cos(r) - p.dy * math.sin(r),
@@ -967,9 +978,51 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
+  /// Applies [fn] to the active layer's properties (opacity, blend, flags).
+  /// Inside a [beginLayerPropsEdit] group the change joins the group's undo
+  /// entry; otherwise it gets its own entry.
   void updateLayerProps(void Function(PaintLayer l) fn) {
-    _structureUndo();
+    if (_layerPropsGroup == null) {
+      _structureUndo();
+    } else {
+      _layerPropsGroupUpdated = true;
+    }
     fn(doc.activeLayer);
+    _afterCommit();
+  }
+
+  /// Opens an undo group for layer property edits, such as an opacity drag.
+  /// Every [updateLayerProps] call until [endLayerPropsEdit] becomes one undo
+  /// entry. Does nothing if a group is already open.
+  void beginLayerPropsEdit() {
+    if (_layerPropsGroup != null) return;
+    _layerPropsGroup = UndoStack.capture(doc, changedLayers: const []);
+    _layerPropsGroupUpdated = false;
+  }
+
+  /// Closes the group opened by [beginLayerPropsEdit]. Pushes one undo entry
+  /// if any property changed in between. Safe to call without a group.
+  void endLayerPropsEdit() {
+    final group = _layerPropsGroup;
+    if (group == null) return;
+    final changed = _layerPropsGroupUpdated;
+    _layerPropsGroup = null;
+    _layerPropsGroupUpdated = false;
+    if (changed) undo.push(group);
+  }
+
+  /// Makes the active layer fully transparent. Undoable. Locked layers are
+  /// left alone.
+  void clearLayer() {
+    final layer = doc.activeLayer;
+    if (layer.locked) {
+      toast('Layer is locked');
+      return;
+    }
+    // Snapshot the pixels first so undo restores them, then wipe the layer.
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    layer.raster.bytes.fillRange(0, layer.raster.bytes.length, 0);
+    layer.bump();
     _afterCommit();
   }
 
@@ -1162,6 +1215,13 @@ class EditorController extends ChangeNotifier {
     recent.remove(c);
     recent.insert(0, c);
     if (recent.length > 12) recent.removeLast();
+    notify();
+  }
+
+  /// Replaces the user palette and reports it to [onPaletteChanged].
+  void setPalette(List<Color> colors) {
+    palette = List<Color>.unmodifiable(colors);
+    onPaletteChanged?.call(palette);
     notify();
   }
 

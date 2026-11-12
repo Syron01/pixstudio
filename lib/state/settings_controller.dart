@@ -7,11 +7,20 @@ import '../ui/theme.dart';
 
 class SettingsController extends ChangeNotifier {
   SettingsController() {
-    _load();
+    _loading = _load();
   }
 
   static const double defaultCornerRadius = 22;
   static const double defaultUiScale = 1.0;
+
+  late final Future<void> _loading;
+
+  /// Completes once the saved preferences have been read.
+  Future<void> get loaded => _loading;
+
+  /// The user's palette as ARGB values, or null if they never changed it (the
+  /// editor then uses its built-in palette).
+  List<Color>? userPalette;
 
   String themeId = 'dark';
   Color? accent;
@@ -59,6 +68,30 @@ class SettingsController extends ChangeNotifier {
     timelapseDefault = p.getBool('timelapse') ?? true;
     pressureDefault = p.getBool('pressure') ?? true;
     undoBudgetMB = p.getInt('undoBudget') ?? 768;
+    final storedPalette = p.getStringList(_paletteKey);
+    userPalette = storedPalette == null
+        ? null
+        : [
+            for (final s in storedPalette)
+              if (int.tryParse(s) case final int argb) Color(argb),
+          ];
+    notifyListeners();
+  }
+
+  static const String _paletteKey = 'palette';
+
+  /// Saves the user palette (ARGB ints, stored as decimal strings). Storage
+  /// failures are ignored: the palette then lasts for this session only.
+  Future<void> setPalette(List<Color> colors) async {
+    userPalette = List<Color>.unmodifiable(colors);
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setStringList(_paletteKey, [
+        for (final c in colors) '${c.toARGB32()}',
+      ]);
+    } catch (_) {
+      // Keep the in-memory palette; it is simply not persisted.
+    }
     notifyListeners();
   }
 

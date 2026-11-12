@@ -50,6 +50,8 @@ void main() {
       await tester.tap(find.text('Create').last);
       await settle(tester, 1500);
       await shot(tester, '${e.key}_03_editor');
+      await settle(tester, 2500);
+      await shot(tester, '${e.key}_04_editor_settled');
       expect(tester.takeException(), isNull);
     });
   }

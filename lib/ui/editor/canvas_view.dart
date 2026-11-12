@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -12,6 +13,16 @@ import '../../engine/dabs.dart';
 import '../../engine/document.dart';
 import '../../state/editor_controller.dart';
 import '../theme.dart';
+
+/// Hold this long without moving to turn a brush/eraser press into an
+/// eyedropper.
+const Duration _kLongPress = Duration(milliseconds: 450);
+
+/// Finger travel (px) that cancels a pending long press and starts the stroke.
+const double _kPressSlop = 6;
+
+/// Screen radius (px) around the ruler centre that grabs the handle.
+const double _kHandleHit = 22;
 
 class _ImgCache {
   _ImgCache(this.version);
@@ -46,6 +57,16 @@ class _CanvasViewState extends State<CanvasView>
   int _gestureTap = 0;
   bool _tapMoved = false;
   DateTime _tapStart = DateTime.now();
+
+  // A brush/eraser press is held back until it moves or the long press fires,
+  // so a long press can become an eyedropper without an undo step.
+  Offset? _pendingDown;
+  double _pendingPressure = 0;
+  Offset _downScreen = Offset.zero;
+  Timer? _pressTimer;
+  bool _quickPicking = false;
+  Offset? _loupeAt;
+  bool _handleDrag = false;
 
   EditorController get c => widget.c;
 
@@ -93,6 +114,7 @@ class _CanvasViewState extends State<CanvasView>
   @override
   void dispose() {
     _ants.dispose();
+    _pressTimer?.cancel();
     c.removeListener(_onController);
     super.dispose();
   }
@@ -144,6 +166,33 @@ class _CanvasViewState extends State<CanvasView>
     return null;
   }
 
+  bool _overRulerHandle(Offset screen) {
+    if (c.ruler == RulerKind.none || c.ruler == RulerKind.line) return false;
+    return (c.canvasToScreen(c.rulerCenter) - screen).distance <= _kHandleHit;
+  }
+
+  /// Drops a held-back press and ends an eyedropper in progress.
+  void _abandonPress() {
+    _pressTimer?.cancel();
+    _pressTimer = null;
+    _pendingDown = null;
+    if (_quickPicking) {
+      _quickPicking = false;
+      _loupeAt = null;
+      c.endQuickPick();
+    }
+  }
+
+  void _onLongPress() {
+    _pressTimer = null;
+    final at = _pendingDown;
+    if (at == null || !_drawing) return;
+    _pendingDown = null;
+    _quickPicking = true;
+    _loupeAt = _downScreen;
+    c.startQuickPick(at);
+  }
+
   void _down(PointerDownEvent e) {
     _pointers[e.pointer] = e.localPosition;
     if (_pointers.length == 1) {
@@ -153,16 +202,30 @@ class _CanvasViewState extends State<CanvasView>
           e.buttons == kSecondaryButton) {
         _navigating = true;
         _lastCenter = e.localPosition;
+      } else if (_overRulerHandle(e.localPosition)) {
+        _handleDrag = true;
+        c.setRulerGeometry(center: canvas);
       } else {
         _drawing = true;
-        c.pointerDown(canvas, _pressure(e));
+        final pressure = _pressure(e);
+        if (c.tool == ToolType.brush || c.tool == ToolType.eraser) {
+          _pendingDown = canvas;
+          _pendingPressure = pressure;
+          _downScreen = e.localPosition;
+          _pressTimer?.cancel();
+          _pressTimer = Timer(_kLongPress, _onLongPress);
+        } else {
+          c.pointerDown(canvas, pressure);
+        }
       }
     } else if (_pointers.length == 2) {
       if (_drawing) {
         // A second finger turns the gesture into navigation: drop the
         // in-progress stroke so no half-applied preview stays behind.
+        final started = _pendingDown == null && !_quickPicking;
+        _abandonPress();
         _drawing = false;
-        c.cancelStroke();
+        if (started) c.cancelStroke();
       }
       _navigating = true;
       _gestureTap = 2;
@@ -206,17 +269,46 @@ class _CanvasViewState extends State<CanvasView>
       c.pan += e.localPosition - _lastCenter;
       _lastCenter = e.localPosition;
       c.notify();
+    } else if (_handleDrag) {
+      c.setRulerGeometry(center: c.screenToCanvas(e.localPosition));
     } else if (_drawing) {
-      c.pointerMove(c.screenToCanvas(e.localPosition), _pressure(e));
+      final canvas = c.screenToCanvas(e.localPosition);
+      if (_quickPicking) {
+        _loupeAt = e.localPosition;
+        c.updateQuickPick(canvas);
+      } else if (_pendingDown != null) {
+        if ((e.localPosition - _downScreen).distance <= _kPressSlop) return;
+        _pressTimer?.cancel();
+        _pressTimer = null;
+        c.pointerDown(_pendingDown!, _pendingPressure);
+        _pendingDown = null;
+        c.pointerMove(canvas, _pressure(e));
+      } else {
+        c.pointerMove(canvas, _pressure(e));
+      }
     }
   }
 
   void _up(PointerUpEvent e) {
     _pointers.remove(e.pointer);
     if (_pointers.isEmpty) {
-      if (_drawing) {
+      if (_handleDrag) {
+        _handleDrag = false;
+      } else if (_drawing) {
         _drawing = false;
-        c.pointerUp(c.screenToCanvas(e.localPosition));
+        final at = c.screenToCanvas(e.localPosition);
+        if (_quickPicking) {
+          _abandonPress();
+        } else if (_pendingDown != null) {
+          // Tap or short press that never moved: start and end the stroke now.
+          _pressTimer?.cancel();
+          _pressTimer = null;
+          c.pointerDown(_pendingDown!, _pendingPressure);
+          _pendingDown = null;
+          c.pointerUp(at);
+        } else {
+          c.pointerUp(at);
+        }
       } else if (_gestureTap > 0 &&
           !_tapMoved &&
           DateTime.now().difference(_tapStart).inMilliseconds < 350) {
@@ -234,9 +326,12 @@ class _CanvasViewState extends State<CanvasView>
   void _cancel(PointerCancelEvent e) {
     _pointers.remove(e.pointer);
     if (_pointers.isEmpty) {
+      _handleDrag = false;
       if (_drawing) {
         _drawing = false;
-        c.cancelStroke();
+        final started = _pendingDown == null && !_quickPicking;
+        _abandonPress();
+        if (started) c.cancelStroke();
       }
       _gestureTap = 0;
       _navigating = false;
@@ -262,28 +357,66 @@ class _CanvasViewState extends State<CanvasView>
     return LayoutBuilder(
       builder: (context, constraints) {
         c.viewport = constraints.biggest;
-        return Listener(
-          onPointerDown: _down,
-          onPointerMove: _move,
-          onPointerUp: _up,
-          onPointerCancel: _cancel,
-          onPointerSignal: _signal,
-          behavior: HitTestBehavior.opaque,
-          child: CustomPaint(
-            painter: _CanvasPainter(
-              c: c,
-              tokens: t,
-              layerImage: _layerImage,
-              spriteImage: _spriteImage,
-              onionImage: _onionImage,
-              checker: _checker,
-              antPhase: _antPhase,
-              tick: c.tick,
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Listener(
+              onPointerDown: _down,
+              onPointerMove: _move,
+              onPointerUp: _up,
+              onPointerCancel: _cancel,
+              onPointerSignal: _signal,
+              behavior: HitTestBehavior.opaque,
+              child: CustomPaint(
+                painter: _CanvasPainter(
+                  c: c,
+                  tokens: t,
+                  layerImage: _layerImage,
+                  spriteImage: _spriteImage,
+                  onionImage: _onionImage,
+                  checker: _checker,
+                  antPhase: _antPhase,
+                  tick: c.tick,
+                ),
+                size: Size.infinite,
+              ),
             ),
-            size: Size.infinite,
-          ),
+            if (_quickPicking && c.quickPickColor != null && _loupeAt != null)
+              _loupe(constraints.biggest, c.quickPickColor!),
+          ],
         );
       },
+    );
+  }
+
+  /// Swatch of the colour under a long-press eyedropper, shown above the
+  /// finger (or below it when there is no room).
+  Widget _loupe(Size vp, Color color) {
+    const size = 64.0;
+    final at = _loupeAt!;
+    var top = at.dy - size - 36;
+    if (top < 8) top = at.dy + 36;
+    final maxLeft = math.max(8.0, vp.width - size - 8);
+    final maxTop = math.max(8.0, vp.height - size - 8);
+    final left = math.min(math.max(at.dx - size / 2, 8.0), maxLeft);
+    top = math.min(math.max(top, 8.0), maxTop);
+    return Positioned(
+      left: left,
+      top: top,
+      child: IgnorePointer(
+        child: Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: color,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.white, width: 3),
+            boxShadow: const [
+              BoxShadow(color: Color(0x99000000), blurRadius: 8),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }
@@ -446,7 +579,7 @@ class _CanvasPainter extends CustomPainter {
     canvas.restore();
 
     if (c.grid) _drawGrid(canvas, bounds);
-    if (c.ruler == RulerKind.symmetry) _drawSymmetry(canvas, bounds);
+    _drawRulerGuides(canvas, bounds);
     _drawSelection(canvas);
     canvas.restore();
 
@@ -490,20 +623,75 @@ class _CanvasPainter extends CustomPainter {
     }
   }
 
-  void _drawSymmetry(Canvas canvas, Rect bounds) {
-    final paint = Paint()
-      ..color = const Color(0x60FF9EBB)
-      ..strokeWidth = 1 / c.zoom;
-    final cx = bounds.center.dx, cy = bounds.center.dy;
-    for (var k = 0; k < c.symmetryAxes; k++) {
-      final a = math.pi * k / c.symmetryAxes;
-      final dx = math.cos(a) * bounds.width, dy = math.sin(a) * bounds.height;
-      canvas.drawLine(
-        Offset(cx - dx, cy - dy),
-        Offset(cx + dx, cy + dy),
-        paint,
-      );
+  /// Draws the active ruler's guides plus its centre handle. Everything is in
+  /// canvas pixels, so it follows the view's zoom and rotation. Lines get a
+  /// dark halo under the accent stroke so they read on any colour.
+  void _drawRulerGuides(Canvas canvas, Rect bounds) {
+    final g = c.rulerGuide;
+    if (g.kind == RulerKind.none || g.kind == RulerKind.line) return;
+    final z = c.zoom;
+    final ctr = g.center;
+    final reach = math.max(bounds.width, bounds.height) * 3;
+    final path = Path();
+    switch (g.kind) {
+      case RulerKind.symmetry:
+      case RulerKind.kaleidoscope:
+        for (var k = 0; k < g.count; k++) {
+          final a = math.pi * k / g.count;
+          final dx = math.cos(a) * reach, dy = math.sin(a) * reach;
+          path
+            ..moveTo(ctr.dx - dx, ctr.dy - dy)
+            ..lineTo(ctr.dx + dx, ctr.dy + dy);
+        }
+      case RulerKind.mirror:
+        if (g.axis != MirrorAxis.horizontal) {
+          path
+            ..moveTo(ctr.dx, ctr.dy - reach)
+            ..lineTo(ctr.dx, ctr.dy + reach);
+        }
+        if (g.axis != MirrorAxis.vertical) {
+          path
+            ..moveTo(ctr.dx - reach, ctr.dy)
+            ..lineTo(ctr.dx + reach, ctr.dy);
+        }
+      case RulerKind.circle:
+      case RulerKind.ellipse:
+        // A circle uses the width for both semi-axes, matching the snap.
+        final rx = g.radii.width;
+        final ry = g.kind == RulerKind.circle ? g.radii.width : g.radii.height;
+        path.addOval(Rect.fromCenter(center: ctr, width: rx * 2, height: ry * 2));
+      case RulerKind.vanishing:
+        for (var k = 0; k < g.count; k++) {
+          final a = 2 * math.pi * k / g.count;
+          path
+            ..moveTo(ctr.dx, ctr.dy)
+            ..lineTo(ctr.dx + math.cos(a) * reach, ctr.dy + math.sin(a) * reach);
+        }
+        path
+          ..moveTo(ctr.dx - reach, ctr.dy)
+          ..lineTo(ctr.dx + reach, ctr.dy);
+      case RulerKind.none:
+      case RulerKind.line:
+        break;
     }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 3 / z
+        ..color = const Color(0xB3000000),
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1 / z
+        ..color = tokens.accent,
+    );
+
+    // Centre handle: drag it to move the ruler (see _handleDrag).
+    canvas.drawCircle(ctr, 7 / z, Paint()..color = const Color(0xFF000000));
+    canvas.drawCircle(ctr, 5 / z, Paint()..color = tokens.accent);
   }
 
   void _drawSelection(Canvas canvas) {
@@ -518,8 +706,14 @@ class _CanvasPainter extends CustomPainter {
     final fillBlack = Paint()..color = const Color(0xFF171512);
     final fillWhite = Paint()..color = Colors.white;
     if (c.liveSelect != null) {
-      canvas.drawRect(c.liveSelect!, lineBlack);
-      canvas.drawRect(c.liveSelect!, lineWhite);
+      final r = c.liveSelect!;
+      if (c.selectShape == SelectShape.ellipse) {
+        canvas.drawOval(r, lineBlack);
+        canvas.drawOval(r, lineWhite);
+      } else {
+        canvas.drawRect(r, lineBlack);
+        canvas.drawRect(r, lineWhite);
+      }
     }
     if (c.liveLasso.length > 1) {
       final path = Path()..moveTo(c.liveLasso.first.dx, c.liveLasso.first.dy);
