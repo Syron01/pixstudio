@@ -11,6 +11,7 @@ typedef ToolSpec = (ToolType, IconData, String);
 /// the labels the harness finds buttons by, so keep them stable.
 List<ToolSpec> toolSpecs(BuildContext context) => [
   (ToolType.brush, Icons.brush_rounded, tr(context, 'Brush')),
+  (ToolType.smudge, Icons.pan_tool_alt_rounded, tr(context, 'Smudge')),
   (ToolType.eraser, Icons.auto_fix_normal_rounded, tr(context, 'Eraser')),
   (ToolType.fill, Icons.format_color_fill_rounded, tr(context, 'Fill')),
   (ToolType.picker, Icons.colorize_rounded, tr(context, 'Eyedropper')),

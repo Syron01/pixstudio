@@ -23,25 +23,20 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
 
   @override
   Widget build(BuildContext context) {
-    final desktop = MediaQuery.sizeOf(context).width >= 900;
-    final panel = GlassPanel(
-      radius: Px.radiusCard,
-      child: AnimatedBuilder(
-        animation: c,
-        builder: (context, _) => AnimatedSwitcher(
-          duration: const Duration(milliseconds: 200),
-          child: SingleChildScrollView(
-            key: ValueKey(c.tool),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: _body(context),
-            ),
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) => AnimatedSwitcher(
+        duration: const Duration(milliseconds: 200),
+        child: SingleChildScrollView(
+          key: ValueKey(c.tool),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: _body(context),
           ),
         ),
       ),
     );
-    return desktop ? SizedBox(width: 300, child: panel) : panel;
   }
 
   List<Widget> _body(BuildContext context) {
@@ -57,6 +52,21 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             c.fillGapClose = v.round();
             c.notify();
           }),
+          _slider(
+            'Expansion',
+            c.fillExpansion.toDouble(),
+            -10,
+            10,
+            (v) {
+              c.fillExpansion = v.round().clamp(-10, 10);
+              c.notify();
+            },
+            step: 1,
+            format: (v) {
+              final r = v.round();
+              return r > 0 ? '+$r px' : '$r px';
+            },
+          ),
           _segmented(
             ['Current layer', 'All layers'],
             [Icons.layers_outlined, Icons.layers],
@@ -104,6 +114,56 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             ('Delete pixels', Icons.delete_outline, c.deleteSelected),
           ]),
           const SizedBox(height: 14),
+          _subheader('Copy & Paste'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _optChip(
+                context,
+                'Copy',
+                Icons.content_copy,
+                () {
+                  if (c.copySelection()) c.toast(tr(context, 'Copied'));
+                },
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Cut',
+                Icons.content_cut,
+                c.cutSelection,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Paste',
+                Icons.content_paste,
+                () {
+                  if (c.pasteClipboard(enterTransform: true)) {
+                    c.toast(tr(context, 'Pasted'));
+                  }
+                },
+                enabled: c.hasClipboard,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Duplicate',
+                Icons.copy_all,
+                () => c.duplicateSelection(enterTransform: true),
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Transform',
+                Icons.transform,
+                () => c.setTool(ToolType.transform),
+                filled: false,
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
           _slider('Feather', _feather, 0, 32,
               (v) => setState(() => _feather = v)),
           Align(
@@ -139,9 +199,12 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
           }),
         ];
       case ToolType.brush:
+      case ToolType.smudge:
       case ToolType.eraser:
         return [
-          _header(c.tool == ToolType.eraser ? 'Eraser' : 'Brush'),
+          _header(c.tool == ToolType.eraser
+              ? 'Eraser'
+              : (c.tool == ToolType.smudge ? 'Smudge' : 'Brush')),
           _slider('Stabilizer', c.stabilizer.toDouble(), 0, 10, (v) {
             c.stabilizer = v.round();
             c.notify();
@@ -164,19 +227,146 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             c.notify();
           }),
           const SizedBox(height: 6),
+          _subheader('Assist'),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _optChip(
+                context,
+                'QuickShape',
+                Icons.auto_awesome,
+                () {
+                  c.quickShapeEnabled = !c.quickShapeEnabled;
+                  c.notify();
+                },
+                filled: false,
+                selected: c.quickShapeEnabled,
+              ),
+              _optChip(
+                context,
+                'Snap',
+                Icons.grid_goldenratio,
+                () {
+                  c.snapEnabled = !c.snapEnabled;
+                  c.notify();
+                },
+                filled: false,
+                selected: c.snapEnabled,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _subheader('Paper'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final (tmpl, label, icon) in const [
+                (PaperTemplate.none, 'None', Icons.block),
+                (PaperTemplate.ruled, 'Ruled', Icons.view_headline),
+                (PaperTemplate.grid, 'Grid', Icons.grid_on),
+                (PaperTemplate.dotted, 'Dotted', Icons.grain),
+                (PaperTemplate.cornell, 'Cornell', Icons.view_sidebar_outlined),
+                (PaperTemplate.isometric, 'Iso', Icons.hexagon_outlined),
+              ])
+                _optChip(
+                  context,
+                  label,
+                  icon,
+                  () => c.setPaperTemplate(tmpl),
+                  filled: false,
+                  selected: c.paperTemplate == tmpl,
+                ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          _switch(
+            'Warm paper',
+            c.paperWarmTint,
+            (v) => c.setPaperTemplate(c.paperTemplate, warmTint: v),
+          ),
+          const SizedBox(height: 6),
           _subheader('Ruler'),
-          _rulerGrid(),
-          ..._rulerControls(),
+          RulerPicker(c: c),
         ];
       case ToolType.transform:
         return [
           _header('Transform'),
           _hint('Drag the handles on the canvas to move, scale and rotate.'),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _optChip(
+                context,
+                'Flip H',
+                Icons.flip,
+                c.transformFlipH,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Flip V',
+                Icons.unfold_more,
+                c.transformFlipV,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Rotate 90°',
+                Icons.rotate_right,
+                () => c.transformRotate90(),
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Center',
+                Icons.center_focus_strong,
+                c.transformCenter,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Fit',
+                Icons.fit_screen,
+                c.transformFitToCanvas,
+                filled: false,
+              ),
+              _optChip(
+                context,
+                'Snap',
+                Icons.grid_goldenratio,
+                () {
+                  c.snapEnabled = !c.snapEnabled;
+                  c.notify();
+                },
+                filled: false,
+                selected: c.snapEnabled,
+              ),
+            ],
+          ),
           const SizedBox(height: 14),
-          _pills([
-            ('Apply', Icons.check, c.commitTransform),
-            ('Cancel', Icons.close, c.cancelTransform),
-          ]),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _optChip(
+                context,
+                'Apply',
+                Icons.check,
+                c.commitTransform,
+              ),
+              _optChip(
+                context,
+                'Cancel',
+                Icons.close,
+                c.cancelTransform,
+                filled: false,
+              ),
+            ],
+          ),
         ];
       case ToolType.text:
         return [
@@ -201,144 +391,6 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
     }
   }
 
-  static const _rulerOrder = [
-    RulerKind.none,
-    RulerKind.line,
-    RulerKind.circle,
-    RulerKind.ellipse,
-    RulerKind.symmetry,
-    RulerKind.mirror,
-    RulerKind.kaleidoscope,
-    RulerKind.vanishing,
-  ];
-
-  static String _rulerLabel(RulerKind k) => switch (k) {
-        RulerKind.none => 'None',
-        RulerKind.line => 'Line',
-        RulerKind.circle => 'Circle',
-        RulerKind.ellipse => 'Ellipse',
-        RulerKind.symmetry => 'Radial',
-        RulerKind.mirror => 'Mirror',
-        RulerKind.kaleidoscope => 'Kaleido',
-        RulerKind.vanishing => 'Perspective',
-      };
-
-  static IconData _rulerIcon(RulerKind k) => switch (k) {
-        RulerKind.none => Icons.block,
-        RulerKind.line => Icons.horizontal_rule,
-        RulerKind.circle => Icons.radio_button_unchecked,
-        RulerKind.ellipse => Icons.circle_outlined,
-        RulerKind.symmetry => Icons.filter_vintage,
-        RulerKind.mirror => Icons.flip,
-        RulerKind.kaleidoscope => Icons.hexagon_outlined,
-        RulerKind.vanishing => Icons.call_split,
-      };
-
-  /// Ruler picker: a wrapping grid so every kind is visible with its icon.
-  Widget _rulerGrid() {
-    final t = Px.of(context);
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14),
-      child: Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: [
-          for (final k in _rulerOrder)
-            Semantics(
-              button: true,
-              selected: c.ruler == k,
-              label: tr(context, _rulerLabel(k)),
-              child: GestureDetector(
-                onTap: () {
-                  c.ruler = k;
-                  c.notify();
-                },
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 150),
-                  width: 64,
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                  decoration: BoxDecoration(
-                    color: c.ruler == k ? t.accent : t.panel,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: t.panelBorder),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(_rulerIcon(k),
-                          size: 18,
-                          color: c.ruler == k ? t.onAccent : t.muted),
-                      const SizedBox(height: 4),
-                      Text(
-                        tr(context, _rulerLabel(k)),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Px.body(context, 10,
-                            weight: FontWeight.w600,
-                            color: c.ruler == k ? t.onAccent : t.muted),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-  }
-
-  /// Controls that belong to the selected ruler kind.
-  List<Widget> _rulerControls() {
-    final out = <Widget>[];
-    switch (c.ruler) {
-      case RulerKind.none:
-      case RulerKind.line:
-        break;
-      case RulerKind.symmetry:
-      case RulerKind.kaleidoscope:
-        out.add(_slider('Symmetry', c.symmetryAxes.toDouble(), 2, 12, (v) {
-          c.symmetryAxes = v.round();
-          c.notify();
-        }));
-      case RulerKind.mirror:
-        out.add(_segmented(
-          ['Vertical', 'Horizontal', 'Both'],
-          [Icons.swap_horiz, Icons.swap_vert, Icons.apps],
-          MirrorAxis.values.indexOf(c.rulerMirrorAxis),
-          (i) {
-            c.setRulerGeometry(mirrorAxis: MirrorAxis.values[i]);
-          },
-        ));
-      case RulerKind.circle:
-        final r = c.rulerRadii.width;
-        out.add(_slider('Radius', r, 4, _maxRadius(), (v) {
-          c.setRulerGeometry(radii: Size(v, v));
-        }));
-      case RulerKind.ellipse:
-        final radii = c.rulerRadii;
-        out.add(_slider('Radius X', radii.width, 4, _maxRadius(), (v) {
-          c.setRulerGeometry(radii: Size(v, c.rulerRadii.height));
-        }));
-        out.add(_slider('Radius Y', radii.height, 4, _maxRadius(), (v) {
-          c.setRulerGeometry(radii: Size(c.rulerRadii.width, v));
-        }));
-      case RulerKind.vanishing:
-        out.add(_slider('Guides', c.vanishingGuides.toDouble(), 4, 48, (v) {
-          c.setRulerGeometry(guides: v.round());
-        }));
-    }
-    if (c.ruler != RulerKind.none && c.ruler != RulerKind.line) {
-      out.add(_pills([
-        ('Center on canvas', Icons.center_focus_strong,
-            () => c.setRulerGeometry(resetCenter: true)),
-      ]));
-    }
-    return out;
-  }
-
-  double _maxRadius() => math.max(
-      8.0, math.max(c.doc.width, c.doc.height).toDouble());
-
   Widget _subheader(String label) => Padding(
         padding: const EdgeInsets.only(bottom: 8, top: 2),
         child: Text(tr(context, label),
@@ -356,18 +408,17 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
         style: Px.body(context, 12, color: Px.of(context).muted),
       );
 
-  Widget _slider(String label, double value, double min, double max,
-          ValueChanged<double> onChanged) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: PxSlider(
-          label: tr(context, label),
-          value: value,
-          min: min,
-          max: max,
-          onChanged: onChanged,
-        ),
-      );
+  Widget _slider(
+    String label,
+    double value,
+    double min,
+    double max,
+    ValueChanged<double> onChanged, {
+    double? step,
+    String Function(double)? format,
+  }) =>
+      _optSlider(context, label, value, min, max, onChanged,
+          step: step, format: format);
 
   Widget _switch(String label, bool value, ValueChanged<bool> onChanged) {
     final t = Px.of(context);
@@ -396,34 +447,247 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
 
   Widget _segmented(List<String> labels, List<IconData> icons, int index,
           ValueChanged<int> onChanged) =>
-      Padding(
-        padding: const EdgeInsets.only(bottom: 14),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: PxSegmented(
-            labels: [for (final l in labels) tr(context, l)],
-            icons: icons,
-            index: index,
-            onChanged: onChanged,
+      _optSegmented(context, labels, icons, index, onChanged);
+
+  Widget _pill(String label, IconData icon, VoidCallback onTap) =>
+      _optPill(context, label, icon, onTap);
+
+  Widget _pills(List<(String, IconData, VoidCallback)> items) =>
+      _optPills(context, items);
+}
+
+/// Ruler kind grid plus the controls for the active kind. Used both inline in
+/// the brush/eraser options and in the ruler popover under the top chips.
+class RulerPicker extends StatelessWidget {
+  const RulerPicker({super.key, required this.c});
+
+  final EditorController c;
+
+  static const _order = [
+    RulerKind.none,
+    RulerKind.line,
+    RulerKind.circle,
+    RulerKind.ellipse,
+    RulerKind.symmetry,
+    RulerKind.mirror,
+    RulerKind.kaleidoscope,
+    RulerKind.vanishing,
+  ];
+
+  static String _label(RulerKind k) => switch (k) {
+        RulerKind.none => 'None',
+        RulerKind.line => 'Line',
+        RulerKind.circle => 'Circle',
+        RulerKind.ellipse => 'Ellipse',
+        RulerKind.symmetry => 'Radial',
+        RulerKind.mirror => 'Mirror',
+        RulerKind.kaleidoscope => 'Kaleido',
+        RulerKind.vanishing => 'Perspective',
+      };
+
+  static IconData _icon(RulerKind k) => switch (k) {
+        RulerKind.none => Icons.block,
+        RulerKind.line => Icons.horizontal_rule,
+        RulerKind.circle => Icons.radio_button_unchecked,
+        RulerKind.ellipse => Icons.circle_outlined,
+        RulerKind.symmetry => Icons.filter_vintage,
+        RulerKind.mirror => Icons.flip,
+        RulerKind.kaleidoscope => Icons.hexagon_outlined,
+        RulerKind.vanishing => Icons.call_split,
+      };
+
+  double _maxRadius() =>
+      math.max(8.0, math.max(c.doc.width, c.doc.height).toDouble());
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final k in _order)
+                Semantics(
+                  button: true,
+                  selected: c.ruler == k,
+                  label: tr(context, _label(k)),
+                  child: GestureDetector(
+                    onTap: () {
+                      c.ruler = k;
+                      c.notify();
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      width: 64,
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: c.ruler == k ? t.accent : t.panel,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: t.panelBorder),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(_icon(k),
+                              size: 18,
+                              color: c.ruler == k ? t.onAccent : t.muted),
+                          const SizedBox(height: 4),
+                          Text(
+                            tr(context, _label(k)),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Px.body(context, 10,
+                                weight: FontWeight.w600,
+                                color: c.ruler == k ? t.onAccent : t.muted),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
-      );
+        ..._controls(context),
+      ],
+    );
+  }
 
-  Widget _pill(String label, IconData icon, VoidCallback onTap) => Tooltip(
-        message: tr(context, label),
+  List<Widget> _controls(BuildContext context) {
+    final out = <Widget>[];
+    switch (c.ruler) {
+      case RulerKind.none:
+      case RulerKind.line:
+        break;
+      case RulerKind.symmetry:
+      case RulerKind.kaleidoscope:
+        out.add(_optSlider(context, 'Symmetry', c.symmetryAxes.toDouble(), 2, 12,
+            (v) {
+          c.symmetryAxes = v.round();
+          c.notify();
+        }));
+      case RulerKind.mirror:
+        out.add(_optSegmented(
+          context,
+          ['Vertical', 'Horizontal', 'Both'],
+          [Icons.swap_horiz, Icons.swap_vert, Icons.apps],
+          MirrorAxis.values.indexOf(c.rulerMirrorAxis),
+          (i) {
+            c.setRulerGeometry(mirrorAxis: MirrorAxis.values[i]);
+          },
+        ));
+      case RulerKind.circle:
+        final r = c.rulerRadii.width;
+        out.add(_optSlider(context, 'Radius', r, 4, _maxRadius(), (v) {
+          c.setRulerGeometry(radii: Size(v, v));
+        }));
+      case RulerKind.ellipse:
+        final radii = c.rulerRadii;
+        out.add(_optSlider(context, 'Radius X', radii.width, 4, _maxRadius(),
+            (v) {
+          c.setRulerGeometry(radii: Size(v, c.rulerRadii.height));
+        }));
+        out.add(_optSlider(context, 'Radius Y', radii.height, 4, _maxRadius(),
+            (v) {
+          c.setRulerGeometry(radii: Size(c.rulerRadii.width, v));
+        }));
+      case RulerKind.vanishing:
+        out.add(_optSlider(context, 'Guides', c.vanishingGuides.toDouble(), 4, 48,
+            (v) {
+          c.setRulerGeometry(guides: v.round());
+        }));
+    }
+    if (c.ruler != RulerKind.none && c.ruler != RulerKind.line) {
+      out.add(_optPills(context, [
+        ('Center on canvas', Icons.center_focus_strong,
+            () => c.setRulerGeometry(resetCenter: true)),
+      ]));
+    }
+    return out;
+  }
+}
+
+// ---------- shared option widgets ----------
+
+Widget _optSlider(
+  BuildContext context,
+  String label,
+  double value,
+  double min,
+  double max,
+  ValueChanged<double> onChanged, {
+  double? step,
+  String Function(double)? format,
+}) =>
+    Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: PxSlider(
+        label: tr(context, label),
+        value: value,
+        min: min,
+        max: max,
+        step: step,
+        format: format,
+        onChanged: onChanged,
+      ),
+    );
+
+Widget _optSegmented(BuildContext context, List<String> labels,
+        List<IconData> icons, int index, ValueChanged<int> onChanged) =>
+    Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: PxSegmented(
+          labels: [for (final l in labels) tr(context, l)],
+          icons: icons,
+          index: index,
+          onChanged: onChanged,
+        ),
+      ),
+    );
+
+Widget _optChip(
+  BuildContext context,
+  String label,
+  IconData icon,
+  VoidCallback onTap, {
+  bool enabled = true,
+  bool filled = true,
+  bool selected = false,
+}) =>
+    Tooltip(
+      message: tr(context, label),
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.4,
         child: PxPill(
           label: tr(context, label),
           icon: icon,
           small: true,
-          onTap: onTap,
+          filled: filled,
+          selected: selected,
+          onTap: enabled ? onTap : null,
         ),
-      );
+      ),
+    );
 
-  Widget _pills(List<(String, IconData, VoidCallback)> items) => Wrap(
-        spacing: 8,
-        runSpacing: 8,
-        children: [
-          for (final (label, icon, onTap) in items) _pill(label, icon, onTap),
-        ],
-      );
-}
+Widget _optPill(
+        BuildContext context, String label, IconData icon, VoidCallback onTap) =>
+    _optChip(context, label, icon, onTap);
+
+Widget _optPills(BuildContext context,
+        List<(String, IconData, VoidCallback)> items) =>
+    Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        for (final (label, icon, onTap) in items)
+          _optPill(context, label, icon, onTap),
+      ],
+    );

@@ -1,7 +1,7 @@
 name: pixstudio
 description: "PixStudio — free, open-source painting studio. Every pro feature free."
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.2.0+3
 
 environment:
   sdk: ^3.13.0
@@ -16,6 +16,7 @@ dependencies:
   archive: ^4.6.0
   url_launcher: ^6.3.3
   package_info_plus: ^10.2.2
+  cupertino_icons: ^1.0.8
 
 dev_dependencies:
   flutter_test:

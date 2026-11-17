@@ -9,6 +9,7 @@ import '../../state/editor_controller.dart';
 import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
+import 'ibis_window.dart';
 
 /// Blend modes grouped the way designers scan them. Every [PixBlend] value
 /// appears exactly once (1 + 5 + 5 + 7 + 4 + 4 + 2 = 28).
@@ -66,8 +67,6 @@ const List<(String, List<PixBlend>)> _blendGroups = [
   ),
   ('Other', [PixBlend.dissolve, PixBlend.behind]),
 ];
-
-const double _rowExtent = 58;
 
 /// Rename dialog body. It owns its controller so the controller outlives the
 /// dialog's exit animation (disposing it in the caller races the rebuild).
@@ -129,9 +128,18 @@ class _RenameBodyState extends State<_RenameBody> {
 }
 
 class LayersPanel extends StatefulWidget {
-  const LayersPanel({super.key, required this.c});
+  const LayersPanel({
+    super.key,
+    required this.c,
+    this.onClose,
+    this.onDrag,
+    this.onImport,
+  });
 
   final EditorController c;
+  final VoidCallback? onClose;
+  final ValueChanged<Offset>? onDrag;
+  final VoidCallback? onImport;
 
   @override
   State<LayersPanel> createState() => _LayersPanelState();
@@ -327,7 +335,10 @@ class _LayersPanelState extends State<LayersPanel> {
                 style: Px.display(ctx, 16, weight: FontWeight.w600)),
             const SizedBox(height: 8),
             row(Icons.add_box_outlined, tr(ctx, 'New layer'), 'new'),
+            row(Icons.add_photo_alternate_outlined, tr(ctx, 'Import image'), 'import'),
             row(Icons.copy_all, tr(ctx, 'Duplicate layer'), 'duplicate'),
+            row(Icons.flip, tr(ctx, 'Flip horizontal'), 'flip_h'),
+            row(Icons.unfold_more, tr(ctx, 'Flip vertical'), 'flip_v'),
           ],
         );
       }),
@@ -335,7 +346,10 @@ class _LayersPanelState extends State<LayersPanel> {
     );
     if (!mounted) return;
     if (choice == 'new') widget.c.addLayer();
+    if (choice == 'import') widget.onImport?.call();
     if (choice == 'duplicate') widget.c.duplicateLayer();
+    if (choice == 'flip_h') widget.c.flipLayer();
+    if (choice == 'flip_v') widget.c.flipLayer(horizontal: false);
   }
 
   Future<bool> _confirm(String title, String body, String action) async {
@@ -410,35 +424,6 @@ class _LayersPanelState extends State<LayersPanel> {
 
   // ---------- widgets ----------
 
-  Widget _header(BuildContext context, PxTokens t, int count) {
-    return Row(
-      children: [
-        Text(tr(context, 'Layers'),
-            style: Px.display(context, 18, weight: FontWeight.w600)),
-        const SizedBox(width: 8),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-          decoration: BoxDecoration(
-            color: t.panel,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: t.panelBorder),
-          ),
-          child: Text('$count',
-              style: Px.body(context, 11,
-                  weight: FontWeight.w700, color: t.muted)),
-        ),
-        const Spacer(),
-        GlassCircle(
-          icon: Icons.add,
-          size: 36,
-          iconSize: 18,
-          tooltip: tr(context, 'Add layer'),
-          onTap: _addMenu,
-        ),
-      ],
-    );
-  }
-
   Widget _thumbWidget(PaintLayer l, PxTokens t) {
     return Opacity(
       opacity: l.visible ? 1 : 0.4,
@@ -490,11 +475,8 @@ class _LayersPanelState extends State<LayersPanel> {
           curve: Curves.easeOutCubic,
           padding: const EdgeInsets.fromLTRB(4, 6, 6, 6),
           decoration: BoxDecoration(
-            color: active ? t.accent.withValues(alpha: 0.08) : t.panel,
+            color: active ? t.well : t.panel,
             borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-                color: active ? t.accent : t.panelBorder,
-                width: active ? 1.4 : 1),
           ),
           child: Row(
             children: [
@@ -573,43 +555,270 @@ class _LayersPanelState extends State<LayersPanel> {
     );
   }
 
-  Widget _toggle(BuildContext context, String label, IconData icon,
-      bool selected, VoidCallback onTap) {
-    return PxPill(
-        label: label, icon: icon, small: true, selected: selected, onTap: onTap);
-  }
-
-  Widget _actionButton(BuildContext context, PxTokens t, IconData icon,
-      String tip, VoidCallback? onTap,
+  /// Round white-on-black action button for the left column.
+  Widget _wellButton(IconData icon, String tip, VoidCallback? onTap,
       {Color? color}) {
     final enabled = onTap != null;
-    return GlassCircle(
-      icon: icon,
-      size: 38,
-      iconSize: 17,
-      tooltip: tip,
-      color: enabled ? color : t.muted.withValues(alpha: 0.45),
-      onTap: onTap,
+    return Tooltip(
+      message: tip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: SizedBox(
+          width: 44,
+          height: 44,
+          child: Icon(icon,
+              size: 22,
+              color: enabled
+                  ? (color ?? const Color(0xFFFFFFFF))
+                  : const Color(0x66FFFFFF)),
+        ),
+      ),
     );
   }
 
-  Widget _controls(BuildContext context, PxTokens t) {
+  /// ibis left action column: add, import (camera), duplicate, merge, clear, delete.
+  Widget _actionColumn(PxTokens t, {bool compact = false}) {
+    final c = widget.c;
+    final index = c.doc.frame.activeIndex;
+    final count = c.doc.layers.length;
+    return Container(
+      width: compact ? 44 : 52,
+      decoration: BoxDecoration(
+        color: t.well,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) => SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _wellButton(Icons.add, tr(context, 'Add layer'), _addMenu),
+                _wellButton(Icons.camera_alt_outlined,
+                    tr(context, 'Import image'), widget.onImport),
+                _wellButton(Icons.copy_all, tr(context, 'Duplicate layer'),
+                    c.duplicateLayer),
+                _wellButton(Icons.merge_type, tr(context, 'Merge down'),
+                    index > 0 ? c.mergeDown : null),
+                _wellButton(Icons.layers_clear_outlined, tr(context, 'Clear'),
+                    _clearActive),
+                _wellButton(Icons.delete_outline, tr(context, 'Delete'),
+                    count > 1 ? _deleteActive : null,
+                    color: const Color(0xFFFF6B5E)),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// ibis right rail: reorder the active layer and flip it.
+  Widget _rail(PxTokens t) {
+    final c = widget.c;
+    final index = c.doc.frame.activeIndex;
+    final count = c.doc.layers.length;
+    return SizedBox(
+      width: 44,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _wellButton(Icons.keyboard_arrow_up, tr(context, 'Move up'),
+              index < count - 1 ? () => c.moveLayer(index, index + 1) : null),
+          _wellButton(Icons.keyboard_arrow_down, tr(context, 'Move down'),
+              index > 0 ? () => c.moveLayer(index, index - 1) : null),
+          const SizedBox(height: 12),
+          _wellButton(Icons.flip, tr(context, 'Flip horizontal'),
+              () => c.flipLayer()),
+          _wellButton(Icons.unfold_more, tr(context, 'Flip vertical'),
+              () => c.flipLayer(horizontal: false)),
+        ],
+      ),
+    );
+  }
+
+  /// Compact >=40dp pill button used in the layer action strip and quick toggles.
+  Widget _actionChip(
+    PxTokens t, {
+    required IconData icon,
+    required String label,
+    VoidCallback? onTap,
+    bool selected = false,
+    bool enabled = true,
+    bool danger = false,
+  }) {
+    final active = enabled && onTap != null;
+    final Color bg = selected
+        ? t.accent
+        : danger && active
+            ? t.danger.withValues(alpha: 0.14)
+            : t.well;
+    final Color fg = selected
+        ? t.onAccent
+        : danger && active
+            ? t.danger
+            : t.text;
+    return Tooltip(
+      message: label,
+      child: Opacity(
+        opacity: active ? 1.0 : 0.4,
+        child: Material(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: active ? onTap : null,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 16, color: fg),
+                    const SizedBox(width: 6),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, 12,
+                          weight: FontWeight.w600, color: fg),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Horizontally scrollable header strip with layer creation & clipboard actions.
+  Widget _headerActions(PxTokens t) {
+    final c = widget.c;
+    final index = c.doc.frame.activeIndex;
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          _actionChip(
+            t,
+            icon: Icons.add,
+            label: tr(context, 'Add layer'),
+            onTap: c.addLayer,
+          ),
+          const SizedBox(width: 6),
+          _actionChip(
+            t,
+            icon: Icons.content_paste,
+            label: tr(context, 'Paste'),
+            enabled: c.hasClipboard,
+            onTap: () => c.pasteClipboard(enterTransform: true),
+          ),
+          const SizedBox(width: 6),
+          _actionChip(
+            t,
+            icon: Icons.copy_all,
+            label: tr(context, 'Duplicate'),
+            onTap: c.duplicateLayer,
+          ),
+          const SizedBox(width: 6),
+          _actionChip(
+            t,
+            icon: Icons.merge_type,
+            label: tr(context, 'Merge down'),
+            enabled: index > 0,
+            onTap: c.mergeDown,
+          ),
+          if (widget.onImport != null) ...[
+            const SizedBox(width: 6),
+            _actionChip(
+              t,
+              icon: Icons.add_photo_alternate_outlined,
+              label: tr(context, 'Import image'),
+              onTap: widget.onImport,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Blend mode + active layer quick toggles + opacity, pinned under the list.
+  Widget _bottom(PxTokens t) {
     final c = widget.c;
     final active = c.doc.activeLayer;
-    final index = c.doc.frame.activeIndex;
     final count = c.doc.layers.length;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const SizedBox(height: 12),
-        Divider(height: 1, color: t.panelBorder),
-        const SizedBox(height: 12),
-        Text(
-          active.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: Px.body(context, 12, weight: FontWeight.w700),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            children: [
+              _actionChip(
+                t,
+                icon: Icons.gradient,
+                label: _blendName(context, active.blend),
+                onTap: _pickBlend,
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: Icons.subdirectory_arrow_right,
+                label: tr(context, 'Clipping'),
+                selected: active.clipped,
+                onTap: () => c.updateLayerProps((l) => l.clipped = !l.clipped),
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: Icons.opacity,
+                label: tr(context, 'Alpha lock'),
+                selected: active.alphaLock,
+                onTap: () =>
+                    c.updateLayerProps((l) => l.alphaLock = !l.alphaLock),
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: active.locked ? Icons.lock : Icons.lock_open,
+                label: tr(context, 'Lock'),
+                selected: active.locked,
+                onTap: () => c.updateLayerProps((l) => l.locked = !l.locked),
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: Icons.content_copy,
+                label: tr(context, 'Copy'),
+                onTap: () {
+                  if (c.copySelection()) c.toast(tr(context, 'Copied'));
+                },
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: Icons.layers_clear_outlined,
+                label: tr(context, 'Clear'),
+                onTap: _clearActive,
+              ),
+              const SizedBox(width: 6),
+              _actionChip(
+                t,
+                icon: Icons.delete_outline,
+                label: tr(context, 'Delete'),
+                enabled: count > 1,
+                danger: true,
+                onTap: _deleteActive,
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 10),
         // A drag is one undo step: the group opens on the first change and
@@ -630,65 +839,23 @@ class _LayersPanelState extends State<LayersPanel> {
             },
           ),
         ),
-        const SizedBox(height: 10),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: PxPill(
-            label: _blendName(context, active.blend),
-            icon: Icons.gradient,
-            filled: false,
-            small: true,
-            onTap: _pickBlend,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 6,
-          runSpacing: 6,
-          children: [
-            _toggle(
-                context,
-                tr(context, 'Visible'),
-                active.visible ? Icons.visibility_outlined : Icons.visibility_off_outlined,
-                active.visible,
-                () => c.updateLayerProps((l) => l.visible = !l.visible)),
-            _toggle(
-                context,
-                tr(context, 'Lock'),
-                active.locked ? Icons.lock : Icons.lock_open,
-                active.locked,
-                () => c.updateLayerProps((l) => l.locked = !l.locked)),
-            _toggle(
-                context,
-                tr(context, 'Alpha lock'),
-                Icons.opacity,
-                active.alphaLock,
-                () => c.updateLayerProps((l) => l.alphaLock = !l.alphaLock)),
-            _toggle(
-                context,
-                tr(context, 'Clipping'),
-                Icons.subdirectory_arrow_right,
-                active.clipped,
-                () => c.updateLayerProps((l) => l.clipped = !l.clipped)),
-          ],
-        ),
-        const SizedBox(height: 12),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _actionButton(context, t, Icons.copy_all, tr(context, 'Duplicate'),
-                c.duplicateLayer),
-            _actionButton(context, t, Icons.merge_type,
-                tr(context, 'Merge down'), index > 0 ? c.mergeDown : null),
-            _actionButton(context, t, Icons.layers_clear_outlined,
-                tr(context, 'Clear'), _clearActive),
-            _actionButton(context, t, Icons.delete_outline,
-                tr(context, 'Delete'), count > 1 ? _deleteActive : null,
-                color: t.danger),
-          ],
-        ),
       ],
+    );
+  }
+
+  Widget _list(PxTokens t, List<PaintLayer> layers) {
+    return ReorderableListView.builder(
+      buildDefaultDragHandles: false,
+      padding: const EdgeInsets.only(top: 2, bottom: 2),
+      itemCount: layers.length,
+      onReorderItem: (oldI, newI) {
+        // Display order is top-first (reversed), so map back to doc space.
+        widget.c.moveLayer(layers.length - 1 - oldI, layers.length - 1 - newI);
+      },
+      itemBuilder: (context, i) {
+        final real = layers.length - 1 - i;
+        return _row(context, t, layers[real], i, real);
+      },
     );
   }
 
@@ -698,47 +865,41 @@ class _LayersPanelState extends State<LayersPanel> {
       listenable: widget.c,
       builder: (context, _) {
         final t = Px.of(context);
-        final c = widget.c;
-        final layers = c.doc.layers;
-        final compact = MediaQuery.sizeOf(context).width < 600;
-        return LayoutBuilder(builder: (context, box) {
-          // Size the list to its rows (no empty band); scroll past the cap.
-          final cap = box.maxHeight.isFinite
-              ? math.max(_rowExtent * 2.5, box.maxHeight * 0.42)
-              : 320.0;
-          final listHeight = math.min(layers.length * _rowExtent + 6, cap);
-          final list = SizedBox(
-            height: listHeight,
-            child: ReorderableListView.builder(
-              buildDefaultDragHandles: false,
-              padding: const EdgeInsets.only(top: 10, bottom: 2),
-              itemCount: layers.length,
-              onReorderItem: (oldI, newI) {
-                // Display order is top-first (reversed), so map back to doc space.
-                c.moveLayer(
-                    layers.length - 1 - oldI, layers.length - 1 - newI);
-              },
-              itemBuilder: (context, i) {
-                final real = layers.length - 1 - i;
-                return _row(context, t, layers[real], i, real);
-              },
-            ),
-          );
-          return GlassPanel(
-            padding: EdgeInsets.all(compact ? 12 : 16),
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+        final layers = widget.c.doc.layers;
+        return IbisWindow(
+          title: '${tr(context, 'Layers')} (${layers.length})',
+          onClose: widget.onClose,
+          onDrag: widget.onDrag,
+          padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isCompact = constraints.maxWidth < 400;
+              return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _header(context, t, layers.length),
-                  list,
-                  _controls(context, t),
+                  _headerActions(t),
+                  const SizedBox(height: 8),
+                  Expanded(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _actionColumn(t, compact: isCompact),
+                        const SizedBox(width: 8),
+                        Expanded(child: _list(t, layers)),
+                        if (!isCompact) ...[
+                          const SizedBox(width: 4),
+                          _rail(t),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _bottom(t),
                 ],
-              ),
-            ),
-          );
-        });
+              );
+            },
+          ),
+        );
       },
     );
   }

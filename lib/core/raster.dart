@@ -1,10 +1,79 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:image/image.dart' as img;
 
 import 'blend.dart';
+
+// Isolate-local scratch buffers used only for non-separable HSL blend modes.
+final List<double> _sScratch = List<double>.filled(3, 0.0);
+final List<double> _bScratch = List<double>.filled(3, 0.0);
+
+double _clamp01(double x) => x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x);
+
+double _sepBlend(PixBlend mode, double cb, double cs) {
+  switch (mode) {
+    case PixBlend.multiply:
+      return cb * cs;
+    case PixBlend.screen:
+      return cb + cs - cb * cs;
+    case PixBlend.overlay:
+      return cb <= 0.5 ? (cs * 2 * cb) : (cs + (2 * cb - 1) - cs * (2 * cb - 1));
+    case PixBlend.darken:
+      return cb < cs ? cb : cs;
+    case PixBlend.lighten:
+      return cb > cs ? cb : cs;
+    case PixBlend.colorDodge:
+      if (cb <= 0) return 0;
+      if (cs >= 1) return 1;
+      return math.min(1.0, cb / (1 - cs));
+    case PixBlend.colorBurn:
+      if (cb >= 1) return 1;
+      if (cs <= 0) return 0;
+      return 1 - math.min(1.0, (1 - cb) / cs);
+    case PixBlend.hardLight:
+      return cs <= 0.5 ? (cb * 2 * cs) : (cb + (2 * cs - 1) - cb * (2 * cs - 1));
+    case PixBlend.softLight:
+      if (cs <= 0.5) return cb - (1 - 2 * cs) * cb * (1 - cb);
+      final d = cb <= 0.25 ? ((16 * cb - 12) * cb + 4) * cb : math.sqrt(cb);
+      return cb + (2 * cs - 1) * (d - cb);
+    case PixBlend.difference:
+      return (cb - cs).abs();
+    case PixBlend.exclusion:
+      return cb + cs - 2 * cb * cs;
+    case PixBlend.add:
+      return _clamp01(cb + cs);
+    case PixBlend.linearBurn:
+      return _clamp01(cb + cs - 1);
+    case PixBlend.vividLight:
+      if (cs <= 0.5) {
+        final s2 = 2 * cs;
+        if (cb >= 1) return 1;
+        if (s2 <= 0) return 0;
+        return 1 - math.min(1.0, (1 - cb) / s2);
+      }
+      final s2 = 2 * cs - 1;
+      if (cb <= 0) return 0;
+      if (s2 >= 1) return 1;
+      return math.min(1.0, cb / (1 - s2));
+    case PixBlend.linearLight:
+      return cs <= 0.5 ? _clamp01(cb + 2 * cs - 1) : _clamp01(cb + 2 * cs - 1);
+    case PixBlend.pinLight:
+      return cs <= 0.5 ? math.min(cb, 2 * cs) : math.max(cb, 2 * cs - 1);
+    case PixBlend.hardMix:
+      return cb + cs >= 1 ? 1.0 : 0.0;
+    case PixBlend.subtract:
+      return _clamp01(cb - cs);
+    case PixBlend.divide:
+      if (cb <= 0) return 0;
+      if (cs <= 0) return 1;
+      return math.min(1.0, cb / cs);
+    default:
+      return cs;
+  }
+}
 
 /// Straight-alpha RGBA8888 pixel buffer. All CPU painting happens here;
 /// [toUiImage] converts to premultiplied for GPU display.
@@ -41,70 +110,140 @@ class Raster {
   void blendPixel(int x, int y, int r, int g, int b, int a,
       {bool erase = false, double opacity = 1}) {
     if (a == 0 || !inBounds(x, y)) return;
-    final i = idx(x, y);
-    final sa = (a / 255) * opacity;
+    _blendPixelAt(idx(x, y), r, g, b, a, erase: erase, opacity: opacity);
+  }
+
+  void _blendPixelAt(int i, int r, int g, int b, int a,
+      {bool erase = false, double opacity = 1}) {
+    final sa = opacity >= 1.0 ? a : (a * opacity).round();
     if (sa <= 0) return;
-    final da = bytes[i + 3] / 255;
+    final saC = sa > 255 ? 255 : sa;
+    final da = bytes[i + 3];
     if (erase) {
-      final oa = da * (1 - sa);
-      bytes[i + 3] = (oa * 255).round();
+      if (da == 0) return;
+      if (saC == 255) {
+        bytes[i + 3] = 0;
+      } else {
+        final t = da * (255 - saC) + 128;
+        bytes[i + 3] = (t + (t >> 8)) >> 8;
+      }
       return;
     }
-    final oa = sa + da * (1 - sa);
-    if (oa <= 0) return;
-    final dr = bytes[i] / 255, dg = bytes[i + 1] / 255, db = bytes[i + 2] / 255;
-    final sr = r / 255, sg = g / 255, sb = b / 255;
-    final k = da * (1 - sa);
-    bytes[i] = (((sr * sa + dr * k) / oa) * 255).round().clamp(0, 255);
-    bytes[i + 1] = (((sg * sa + dg * k) / oa) * 255).round().clamp(0, 255);
-    bytes[i + 2] = (((sb * sa + db * k) / oa) * 255).round().clamp(0, 255);
-    bytes[i + 3] = (oa * 255).round().clamp(0, 255);
+    if (saC == 255 || da == 0) {
+      bytes[i] = r;
+      bytes[i + 1] = g;
+      bytes[i + 2] = b;
+      bytes[i + 3] = saC;
+      return;
+    }
+    if (da == 255) {
+      final invSa = 255 - saC;
+      final t0 = r * saC + bytes[i] * invSa + 128;
+      final t1 = g * saC + bytes[i + 1] * invSa + 128;
+      final t2 = b * saC + bytes[i + 2] * invSa + 128;
+      bytes[i] = (t0 + (t0 >> 8)) >> 8;
+      bytes[i + 1] = (t1 + (t1 >> 8)) >> 8;
+      bytes[i + 2] = (t2 + (t2 >> 8)) >> 8;
+      return;
+    }
+    final invSa = 255 - saC;
+    final sa255 = saC * 255;
+    final k = da * invSa;
+    final oa255 = sa255 + k;
+    final halfOa = oa255 >> 1;
+    bytes[i] = (r * sa255 + bytes[i] * k + halfOa) ~/ oa255;
+    bytes[i + 1] = (g * sa255 + bytes[i + 1] * k + halfOa) ~/ oa255;
+    bytes[i + 2] = (b * sa255 + bytes[i + 2] * k + halfOa) ~/ oa255;
+    final ta = oa255 + 128;
+    bytes[i + 3] = (ta + (ta >> 8)) >> 8;
   }
 
   void blendPixelMode(int x, int y, int r, int g, int b, int a, PixBlend mode,
       {double opacity = 1}) {
+    if (a == 0 || !inBounds(x, y)) return;
+    _blendPixelModeAt(idx(x, y), x, y, r, g, b, a, mode, opacity: opacity);
+  }
+
+  void _blendPixelModeAt(
+      int i, int x, int y, int r, int g, int b, int a, PixBlend mode,
+      {double opacity = 1}) {
     if (mode == PixBlend.normal) {
-      blendPixel(x, y, r, g, b, a, opacity: opacity);
+      _blendPixelAt(i, r, g, b, a, opacity: opacity);
       return;
     }
-    if (a == 0 || !inBounds(x, y)) return;
     if (mode == PixBlend.dissolve) {
       if (dissolveKeeps(x, y, (a / 255) * opacity)) {
-        blendPixel(x, y, r, g, b, 255);
+        _blendPixelAt(i, r, g, b, 255);
       }
       return;
     }
-    final i = idx(x, y);
     final sa = (a / 255) * opacity;
+    if (sa <= 0) return;
     final da = bytes[i + 3] / 255;
     if (mode == PixBlend.behind) {
       // dst-over: source only shows where destination is transparent.
       final oa = da + sa * (1 - da);
       if (oa <= 0) return;
       final ks = sa * (1 - da);
-      final src = [r, g, b];
-      for (var c = 0; c < 3; c++) {
-        final v = (bytes[i + c] * da + src[c] * ks) / oa;
-        bytes[i + c] = v.round().clamp(0, 255);
-      }
+      final invOa = 1.0 / oa;
+      bytes[i] = ((bytes[i] * da + r * ks) * invOa).round().clamp(0, 255);
+      bytes[i + 1] =
+          ((bytes[i + 1] * da + g * ks) * invOa).round().clamp(0, 255);
+      bytes[i + 2] =
+          ((bytes[i + 2] * da + b * ks) * invOa).round().clamp(0, 255);
       bytes[i + 3] = (oa * 255).round().clamp(0, 255);
       return;
     }
     if (da == 0) {
-      blendPixel(x, y, r, g, b, a, opacity: opacity);
+      _blendPixelAt(i, r, g, b, a, opacity: opacity);
       return;
     }
-    final s = [r / 255, g / 255, b / 255];
-    final bb = [bytes[i] / 255, bytes[i + 1] / 255, bytes[i + 2] / 255];
-    final blended = blendChannels(mode, s, bb);
+    final sr = r / 255, sg = g / 255, sb = b / 255;
+    final dr = bytes[i] / 255, dg = bytes[i + 1] / 255, db = bytes[i + 2] / 255;
+    double blR, blG, blB;
+    switch (mode) {
+      case PixBlend.darkerColor:
+        if (sr + sg + sb < dr + dg + db) {
+          blR = sr; blG = sg; blB = sb;
+        } else {
+          blR = dr; blG = dg; blB = db;
+        }
+      case PixBlend.lighterColor:
+        if (sr + sg + sb > dr + dg + db) {
+          blR = sr; blG = sg; blB = sb;
+        } else {
+          blR = dr; blG = dg; blB = db;
+        }
+      case PixBlend.hue:
+      case PixBlend.saturation:
+      case PixBlend.color:
+      case PixBlend.luminosity:
+        _sScratch[0] = sr;
+        _sScratch[1] = sg;
+        _sScratch[2] = sb;
+        _bScratch[0] = dr;
+        _bScratch[1] = dg;
+        _bScratch[2] = db;
+        final blended = blendChannels(mode, _sScratch, _bScratch);
+        blR = blended[0];
+        blG = blended[1];
+        blB = blended[2];
+      default:
+        blR = _sepBlend(mode, dr, sr);
+        blG = _sepBlend(mode, dg, sg);
+        blB = _sepBlend(mode, db, sb);
+    }
     final oa = sa + da * (1 - sa);
+    final invOa = 1.0 / oa;
     final k = sa * (1 - da);
     final k2 = sa * da;
     final k3 = (1 - sa) * da;
-    for (var c = 0; c < 3; c++) {
-      final v = (k * s[c] + k2 * blended[c] + k3 * bb[c]) / oa;
-      bytes[i + c] = (v * 255).round().clamp(0, 255);
-    }
+    bytes[i] =
+        (((k * sr + k2 * blR + k3 * dr) * invOa) * 255).round().clamp(0, 255);
+    bytes[i + 1] =
+        (((k * sg + k2 * blG + k3 * dg) * invOa) * 255).round().clamp(0, 255);
+    bytes[i + 2] =
+        (((k * sb + k2 * blB + k3 * db) * invOa) * 255).round().clamp(0, 255);
     bytes[i + 3] = (oa * 255).round().clamp(0, 255);
   }
 
@@ -115,34 +254,121 @@ class Raster {
       int dx = 0,
       int dy = 0,
       Raster? mask}) {
+    if (opacity <= 0) return;
     final x0 = dx < 0 ? -dx : 0;
     final y0 = dy < 0 ? -dy : 0;
-    final x1 = (width - dx) < src.width ? (width - dx) : src.width;
-    final y1 = (height - dy) < src.height ? (height - dy) : src.height;
+    var x1 = (width - dx) < src.width ? (width - dx) : src.width;
+    var y1 = (height - dy) < src.height ? (height - dy) : src.height;
+    if (mask != null) {
+      if (x1 > mask.width - dx) x1 = mask.width - dx;
+      if (y1 > mask.height - dy) y1 = mask.height - dy;
+    }
+    if (x0 >= x1 || y0 >= y1) return;
+
+    final srcBytes = src.bytes;
+    final dstBytes = bytes;
+    final srcW = src.width;
+    final dstW = width;
+
+    if (mode == PixBlend.normal && mask == null) {
+      final opFixed =
+          opacity >= 1.0 ? 256 : (opacity * 256).round().clamp(0, 256);
+      if (opFixed == 0) return;
+      final rowSpan = x1 - x0;
+      for (var y = y0; y < y1; y++) {
+        var si = (y * srcW + x0) * 4;
+        var di = ((y + dy) * dstW + (x0 + dx)) * 4;
+        for (var x = 0; x < rowSpan; x++, si += 4, di += 4) {
+          final a = srcBytes[si + 3];
+          if (a == 0) continue;
+          final sa = opFixed == 256 ? a : (a * opFixed + 128) >> 8;
+          if (sa == 0) continue;
+          if (sa == 255) {
+            dstBytes[di] = srcBytes[si];
+            dstBytes[di + 1] = srcBytes[si + 1];
+            dstBytes[di + 2] = srcBytes[si + 2];
+            dstBytes[di + 3] = 255;
+            continue;
+          }
+          final da = dstBytes[di + 3];
+          if (da == 0) {
+            dstBytes[di] = srcBytes[si];
+            dstBytes[di + 1] = srcBytes[si + 1];
+            dstBytes[di + 2] = srcBytes[si + 2];
+            dstBytes[di + 3] = sa;
+            continue;
+          }
+          if (da == 255) {
+            final invSa = 255 - sa;
+            final t0 = srcBytes[si] * sa + dstBytes[di] * invSa + 128;
+            final t1 = srcBytes[si + 1] * sa + dstBytes[di + 1] * invSa + 128;
+            final t2 = srcBytes[si + 2] * sa + dstBytes[di + 2] * invSa + 128;
+            dstBytes[di] = (t0 + (t0 >> 8)) >> 8;
+            dstBytes[di + 1] = (t1 + (t1 >> 8)) >> 8;
+            dstBytes[di + 2] = (t2 + (t2 >> 8)) >> 8;
+            continue;
+          }
+          final invSa = 255 - sa;
+          final sa255 = sa * 255;
+          final k = da * invSa;
+          final oa255 = sa255 + k;
+          final halfOa = oa255 >> 1;
+          dstBytes[di] =
+              (srcBytes[si] * sa255 + dstBytes[di] * k + halfOa) ~/ oa255;
+          dstBytes[di + 1] =
+              (srcBytes[si + 1] * sa255 + dstBytes[di + 1] * k + halfOa) ~/
+                  oa255;
+          dstBytes[di + 2] =
+              (srcBytes[si + 2] * sa255 + dstBytes[di + 2] * k + halfOa) ~/
+                  oa255;
+          final ta = oa255 + 128;
+          dstBytes[di + 3] = (ta + (ta >> 8)) >> 8;
+        }
+      }
+      return;
+    }
+
+    final maskBytes = mask?.bytes;
+    final maskW = mask?.width ?? 0;
     for (var y = y0; y < y1; y++) {
-      for (var x = x0; x < x1; x++) {
-        final si = src.idx(x, y);
-        var a = src.bytes[si + 3];
+      final destY = y + dy;
+      var si = (y * srcW + x0) * 4;
+      var di = (destY * dstW + (x0 + dx)) * 4;
+      var mi = maskBytes != null ? (destY * maskW + (x0 + dx)) * 4 + 3 : 0;
+      for (var x = x0; x < x1; x++, si += 4, di += 4, mi += 4) {
+        var a = srcBytes[si + 3];
         if (a == 0) continue;
-        if (mask != null) {
-          final mi = mask.idx(x + dx, y + dy);
-          a = (a * mask.bytes[mi + 3] / 255).round();
+        if (maskBytes != null) {
+          final ma = maskBytes[mi];
+          if (ma == 0) continue;
+          final ta = a * ma + 128;
+          a = (ta + (ta >> 8)) >> 8;
           if (a == 0) continue;
         }
-        blendPixelMode(x + dx, y + dy, src.bytes[si], src.bytes[si + 1],
-            src.bytes[si + 2], a, mode, opacity: opacity);
+        _blendPixelModeAt(di, x + dx, destY, srcBytes[si], srcBytes[si + 1],
+            srcBytes[si + 2], a, mode,
+            opacity: opacity);
       }
     }
   }
 
   Future<ui.Image> toUiImage() async {
-    final premul = Uint8List(bytes.length);
-    for (var i = 0; i < bytes.length; i += 4) {
+    final len = bytes.length;
+    final premul = Uint8List(len);
+    for (var i = 0; i < len; i += 4) {
       final a = bytes[i + 3];
-      premul[i] = (bytes[i] * a) ~/ 255;
-      premul[i + 1] = (bytes[i + 1] * a) ~/ 255;
-      premul[i + 2] = (bytes[i + 2] * a) ~/ 255;
-      premul[i + 3] = a;
+      if (a == 0) continue;
+      if (a == 255) {
+        premul[i] = bytes[i];
+        premul[i + 1] = bytes[i + 1];
+        premul[i + 2] = bytes[i + 2];
+        premul[i + 3] = 255;
+      } else {
+        premul[i] = (bytes[i] * a * 32897) >> 23;
+        premul[i + 1] = (bytes[i + 1] * a * 32897) >> 23;
+        premul[i + 2] = (bytes[i + 2] * a * 32897) >> 23;
+        premul[i + 3] = a;
+      }
     }
     return decodeImageFromPixels(
         premul, width, height, ui.PixelFormat.rgba8888);
@@ -192,26 +418,72 @@ class Raster {
 
   /// Bilinear resample of this raster into [dw] x [dh].
   Raster resized(int dw, int dh) {
+    if (dw == width && dh == height) return clone();
     final out = Raster(dw, dh);
     final sx = width / dw, sy = height / dh;
+    final x0s = Int32List(dw);
+    final x1s = Int32List(dw);
+    final wx1s = Int32List(dw);
+    for (var x = 0; x < dw; x++) {
+      final fx = (x + 0.5) * sx - 0.5;
+      final x0 = fx.floor().clamp(0, width - 1);
+      final x1 = (x0 + 1).clamp(0, width - 1);
+      x0s[x] = x0 * 4;
+      x1s[x] = x1 * 4;
+      wx1s[x] = ((fx - x0) * 256).round().clamp(0, 256);
+    }
+    final srcBytes = bytes;
+    final dstBytes = out.bytes;
+    final rowStride = width * 4;
+    var oi = 0;
     for (var y = 0; y < dh; y++) {
       final fy = (y + 0.5) * sy - 0.5;
       final y0 = fy.floor().clamp(0, height - 1);
       final y1 = (y0 + 1).clamp(0, height - 1);
-      final ty = fy - y0;
+      final wy1 = ((fy - y0) * 256).round().clamp(0, 256);
+      final wy0 = 256 - wy1;
+      final r0 = y0 * rowStride;
+      final r1 = y1 * rowStride;
       for (var x = 0; x < dw; x++) {
-        final fx = (x + 0.5) * sx - 0.5;
-        final x0 = fx.floor().clamp(0, width - 1);
-        final x1 = (x0 + 1).clamp(0, width - 1);
-        final tx = fx - x0;
-        final i00 = idx(x0, y0), i10 = idx(x1, y0);
-        final i01 = idx(x0, y1), i11 = idx(x1, y1);
-        final oi = out.idx(x, y);
-        for (var c = 0; c < 4; c++) {
-          final top = bytes[i00 + c] * (1 - tx) + bytes[i10 + c] * tx;
-          final bot = bytes[i01 + c] * (1 - tx) + bytes[i11 + c] * tx;
-          out.bytes[oi + c] = (top * (1 - ty) + bot * ty).round();
+        final i00 = r0 + x0s[x];
+        final i10 = r0 + x1s[x];
+        final i01 = r1 + x0s[x];
+        final i11 = r1 + x1s[x];
+        final a00 = srcBytes[i00 + 3];
+        final a10 = srcBytes[i10 + 3];
+        final a01 = srcBytes[i01 + 3];
+        final a11 = srcBytes[i11 + 3];
+        if ((a00 | a10 | a01 | a11) == 0) {
+          oi += 4;
+          continue;
         }
+        final wx1 = wx1s[x];
+        final wx0 = 256 - wx1;
+        final w00 = wx0 * wy0;
+        final w10 = wx1 * wy0;
+        final w01 = wx0 * wy1;
+        final w11 = wx1 * wy1;
+        dstBytes[oi] = (srcBytes[i00] * w00 +
+                srcBytes[i10] * w10 +
+                srcBytes[i01] * w01 +
+                srcBytes[i11] * w11 +
+                32768) >>
+            16;
+        dstBytes[oi + 1] = (srcBytes[i00 + 1] * w00 +
+                srcBytes[i10 + 1] * w10 +
+                srcBytes[i01 + 1] * w01 +
+                srcBytes[i11 + 1] * w11 +
+                32768) >>
+            16;
+        dstBytes[oi + 2] = (srcBytes[i00 + 2] * w00 +
+                srcBytes[i10 + 2] * w10 +
+                srcBytes[i01 + 2] * w01 +
+                srcBytes[i11 + 2] * w11 +
+                32768) >>
+            16;
+        dstBytes[oi + 3] =
+            (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32768) >> 16;
+        oi += 4;
       }
     }
     return out;
@@ -241,6 +513,53 @@ class Raster {
       }
     }
   }
+}
+
+/// Composites [layers] at downsampled [targetW] x [targetH] resolution by
+/// resampling each visible layer before blending, avoiding full-resolution
+/// compositing work for thumbnails and timelapse frames.
+Raster compositeScaled(
+  List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>
+      layers,
+  int targetW,
+  int targetH, {
+  bool white = false,
+}) {
+  final out = Raster(targetW, targetH);
+  if (white) {
+    out.bytes.fillRange(0, out.bytes.length, 255);
+  }
+  Raster? prevScaled;
+  for (var i = 0; i < layers.length; i++) {
+    final l = layers[i];
+    if (!l.visible) {
+      prevScaled = null;
+      continue;
+    }
+    final scaled = (l.raster.width == targetW && l.raster.height == targetH)
+        ? l.raster
+        : l.raster.resized(targetW, targetH);
+    if (l.clipped && i > 0) {
+      final below = prevScaled ??
+          (layers[i - 1].raster.width == targetW &&
+                  layers[i - 1].raster.height == targetH
+              ? layers[i - 1].raster
+              : layers[i - 1].raster.resized(targetW, targetH));
+      final tmp = below.clone();
+      tmp.composite(scaled, opacity: l.opacity, mode: l.mode);
+      final tb = tmp.bytes;
+      final bb = below.bytes;
+      for (var p = 3; p < tb.length; p += 4) {
+        final t = tb[p] * bb[p] + 128;
+        tb[p] = (t + (t >> 8)) >> 8;
+      }
+      out.composite(tmp);
+    } else {
+      out.composite(scaled, opacity: l.opacity, mode: l.mode);
+    }
+    prevScaled = scaled;
+  }
+  return out;
 }
 
 Future<ui.Image> decodeImageFromPixels(

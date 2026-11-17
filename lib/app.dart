@@ -46,6 +46,12 @@ class _PixStudioAppState extends State<PixStudioApp> {
     c.grid = settings.gridDefault;
     c.timelapseEnabled = settings.timelapseDefault;
     c.pressureEnabled = settings.pressureDefault;
+    c.procreateMode = settings.procreateMode;
+    c.palmRejection = settings.palmRejectionDefault;
+    c.showBrushCursor = settings.brushCursorDefault;
+    c.rightHanded = settings.rightHandedDefault;
+    c.quickShapeEnabled = settings.quickShapeDefault;
+    c.snapEnabled = settings.snapDefault;
     if (settings.userPalette != null) c.palette = settings.userPalette!;
     c.onPaletteChanged = settings.setPalette;
     _nav.currentState!.push(

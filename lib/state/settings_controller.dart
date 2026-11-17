@@ -1,4 +1,4 @@
-import 'dart:ui';
+﻿import 'dart:ui';
 
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -22,8 +22,7 @@ class SettingsController extends ChangeNotifier {
   /// editor then uses its built-in palette).
   List<Color>? userPalette;
 
-  String themeId = 'dark';
-  Color? accent;
+  String themeId = 'ivory';
   double cornerRadius = defaultCornerRadius;
   double uiScale = defaultUiScale;
   PxDensity density = PxDensity.comfortable;
@@ -33,6 +32,12 @@ class SettingsController extends ChangeNotifier {
   bool gridDefault = false;
   bool timelapseDefault = true;
   bool pressureDefault = true;
+  bool procreateMode = true;
+  bool quickShapeDefault = true;
+  bool snapDefault = true;
+  bool palmRejectionDefault = false;
+  bool rightHandedDefault = false;
+  bool brushCursorDefault = true;
   int undoBudgetMB = 768;
 
   /// Whether the active theme is a dark one (kept for existing callers).
@@ -40,7 +45,6 @@ class SettingsController extends ChangeNotifier {
 
   PxAppearance get appearance => PxAppearance(
     themeId: themeId,
-    accent: accent,
     cornerRadius: cornerRadius,
     glass: glassBlur,
     uiScale: uiScale,
@@ -49,13 +53,12 @@ class SettingsController extends ChangeNotifier {
 
   Future<void> _load() async {
     final p = await SharedPreferences.getInstance();
-    // Older builds stored only a dark/light flag; map it to a theme.
+    // Older builds stored only a dark/light flag or one of the retired theme
+    // ids; map anything unknown to the default Ivory theme.
     themeId =
         p.getString('themeId') ??
-        ((p.getBool('dark') ?? true) ? 'dark' : 'light');
-    if (!PxThemes.all.any((t) => t.id == themeId)) themeId = 'dark';
-    final accentValue = p.getInt('accent');
-    accent = accentValue == null ? null : Color(accentValue);
+        ((p.getBool('dark') ?? false) ? 'oled' : 'ivory');
+    if (!PxThemes.all.any((t) => t.id == themeId)) themeId = 'ivory';
     cornerRadius = p.getDouble('cornerRadius') ?? defaultCornerRadius;
     uiScale = p.getDouble('uiScale') ?? defaultUiScale;
     final densityIndex = p.getInt('density') ?? PxDensity.comfortable.index;
@@ -67,6 +70,12 @@ class SettingsController extends ChangeNotifier {
     gridDefault = p.getBool('grid') ?? false;
     timelapseDefault = p.getBool('timelapse') ?? true;
     pressureDefault = p.getBool('pressure') ?? true;
+    procreateMode = p.getBool('procreateMode') ?? true;
+    quickShapeDefault = p.getBool('quickShape') ?? true;
+    snapDefault = p.getBool('snap') ?? true;
+    palmRejectionDefault = p.getBool('palmRejection') ?? false;
+    rightHandedDefault = p.getBool('rightHanded') ?? false;
+    brushCursorDefault = p.getBool('brushCursor') ?? true;
     undoBudgetMB = p.getInt('undoBudget') ?? 768;
     final storedPalette = p.getStringList(_paletteKey);
     userPalette = storedPalette == null
@@ -100,7 +109,7 @@ class SettingsController extends ChangeNotifier {
     switch (key) {
       case 'dark':
         // Legacy toggle: switch between the default dark and light themes.
-        themeId = (value as bool) ? 'dark' : 'light';
+        themeId = (value as bool) ? 'oled' : 'ivory';
         await p.setString('themeId', themeId);
       case 'themeId':
         themeId = value as String;
@@ -132,18 +141,24 @@ class SettingsController extends ChangeNotifier {
       case 'glassBlur':
         glassBlur = value as bool;
         await p.setBool(key, glassBlur);
-    }
-    notifyListeners();
-  }
-
-  /// Sets the accent override, or clears it when [color] is null.
-  Future<void> setAccent(Color? color) async {
-    final p = await SharedPreferences.getInstance();
-    accent = color;
-    if (color == null) {
-      await p.remove('accent');
-    } else {
-      await p.setInt('accent', color.toARGB32());
+      case 'procreateMode':
+        procreateMode = value as bool;
+        await p.setBool(key, procreateMode);
+      case 'quickShape':
+        quickShapeDefault = value as bool;
+        await p.setBool(key, quickShapeDefault);
+      case 'snap':
+        snapDefault = value as bool;
+        await p.setBool(key, snapDefault);
+      case 'palmRejection':
+        palmRejectionDefault = value as bool;
+        await p.setBool(key, palmRejectionDefault);
+      case 'rightHanded':
+        rightHandedDefault = value as bool;
+        await p.setBool(key, rightHandedDefault);
+      case 'brushCursor':
+        brushCursorDefault = value as bool;
+        await p.setBool(key, brushCursorDefault);
     }
     notifyListeners();
   }
@@ -151,8 +166,7 @@ class SettingsController extends ChangeNotifier {
   /// Restores every appearance option to its default.
   Future<void> resetAppearance() async {
     final p = await SharedPreferences.getInstance();
-    themeId = 'dark';
-    accent = null;
+    themeId = 'ivory';
     cornerRadius = defaultCornerRadius;
     uiScale = defaultUiScale;
     density = PxDensity.comfortable;

@@ -27,6 +27,19 @@ Offset snapToVanishingRay(Offset p, Offset vp, int guides) {
   return Offset(vp.dx + r * math.cos(a), vp.dy + r * math.sin(a));
 }
 
+/// Projects [p] orthogonally onto the straight line passing through [origin]
+/// at [angleRad] radians.
+Offset snapToLine(Offset p, Offset origin, double angleRad) {
+  final ux = math.cos(angleRad), uy = math.sin(angleRad);
+  final t = (p.dx - origin.dx) * ux + (p.dy - origin.dy) * uy;
+  return Offset(origin.dx + t * ux, origin.dy + t * uy);
+}
+
+/// Projects [p] onto a line parallel to [angleRad] radians anchored at the
+/// stroke's [origin].
+Offset snapToParallel(Offset p, Offset origin, double angleRad) =>
+    snapToLine(p, origin, angleRad);
+
 /// One element of a symmetry group: a rotation about the ruler centre, or a
 /// reflection across a line through the centre at [angle] radians.
 class SymOp {

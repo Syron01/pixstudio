@@ -65,32 +65,101 @@ Raster polygonMask(int w, int h, List<Offset> pts) {
   return m;
 }
 
+/// Magic-wand contiguous selection starting at ([x], [y]) within [tolerance].
+/// Uses a scanline flood with a typed `Int32List` ring queue for 2048x2048+ speed.
 Raster wandMask(Raster composite, int x, int y, int tolerance) {
   final w = composite.width, h = composite.height;
-  final px = composite.bytes;
-  final i0 = (y * w + x) * 4;
-  final tr = px[i0], tg = px[i0 + 1], tb = px[i0 + 2], ta = px[i0 + 3];
   final m = Raster(w, h);
-  final visited = Uint8List(w * h);
-  final stack = <int>[x, y];
-  bool matches(int i) =>
-      (px[i] - tr).abs() <= tolerance &&
-      (px[i + 1] - tg).abs() <= tolerance &&
-      (px[i + 2] - tb).abs() <= tolerance &&
-      (px[i + 3] - ta).abs() <= tolerance;
-  while (stack.isNotEmpty) {
-    final yy = stack.removeLast();
-    final xx = stack.removeLast();
-    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
-    final p = yy * w + xx;
-    if (visited[p] == 1) continue;
-    visited[p] = 1;
-    if (!matches(p * 4)) continue;
-    m.bytes[p * 4 + 3] = 255;
-    stack.add(xx + 1); stack.add(yy);
-    stack.add(xx - 1); stack.add(yy);
-    stack.add(xx); stack.add(yy + 1);
-    stack.add(xx); stack.add(yy - 1);
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x >= w || y >= h) return m;
+
+  final px = composite.bytes;
+  final out = m.bytes;
+  final seed = y * w + x;
+  final i0 = seed * 4;
+  final tr = px[i0], tg = px[i0 + 1], tb = px[i0 + 2], ta = px[i0 + 3];
+
+  bool matches(int p) {
+    final i = p * 4;
+    return (px[i] - tr).abs() <= tolerance &&
+        (px[i + 1] - tg).abs() <= tolerance &&
+        (px[i + 2] - tb).abs() <= tolerance &&
+        (px[i + 3] - ta).abs() <= tolerance;
+  }
+
+  final state = Uint8List(w * h); // 0 = unvisited, 1 = filled, 2 = queued
+  var cap = 4096;
+  var ringMask = cap - 1;
+  var queue = Int32List(cap);
+  var head = 0, tail = 1, count = 1;
+  queue[0] = seed;
+  state[seed] = 2;
+
+  void enqueue(int p) {
+    state[p] = 2;
+    if (count == cap) {
+      final nextCap = cap * 2;
+      final next = Int32List(nextCap);
+      for (var i = 0; i < count; i++) {
+        next[i] = queue[(head + i) & ringMask];
+      }
+      queue = next;
+      cap = nextCap;
+      ringMask = cap - 1;
+      head = 0;
+      tail = count;
+    }
+    queue[tail] = p;
+    tail = (tail + 1) & ringMask;
+    count++;
+  }
+
+  while (count > 0) {
+    final p = queue[head];
+    head = (head + 1) & ringMask;
+    count--;
+    if (state[p] == 1 || !matches(p)) continue;
+
+    final yy = p ~/ w;
+    final row = yy * w;
+    final xx = p - row;
+    var xl = xx;
+    while (xl > 0 && state[row + xl - 1] != 1 && matches(row + xl - 1)) {
+      xl--;
+    }
+    var xr = xx;
+    while (xr < w - 1 && state[row + xr + 1] != 1 && matches(row + xr + 1)) {
+      xr++;
+    }
+
+    var above = false;
+    var below = false;
+    final hasUp = yy > 0;
+    final hasDn = yy < h - 1;
+    for (var col = xl; col <= xr; col++) {
+      final q = row + col;
+      state[q] = 1;
+      out[q * 4 + 3] = 255;
+      if (hasUp) {
+        final up = q - w;
+        final canUp = state[up] == 0 && matches(up);
+        if (canUp && !above) {
+          enqueue(up);
+          above = true;
+        } else if (!canUp) {
+          above = false;
+        }
+      }
+      if (hasDn) {
+        final dn = q + w;
+        final canDn = state[dn] == 0 && matches(dn);
+        if (canDn && !below) {
+          enqueue(dn);
+          below = true;
+        } else if (!canDn) {
+          below = false;
+        }
+      }
+    }
   }
   return m;
 }
@@ -178,4 +247,93 @@ Rect maskBounds(Raster m) {
   }
   if (maxX < 0) return Rect.zero;
   return Rect.fromLTRB(minX.toDouble(), minY.toDouble(), (maxX + 1).toDouble(), (maxY + 1).toDouble());
+}
+
+/// Extracts only pixels selected by [mask] (multiplying source alpha by
+/// `maskAlpha / 255`) into a full-canvas raster matching [src]'s dimensions.
+Raster extractMasked(Raster src, Raster mask) => extractMaskedBounds(
+    src, mask, Rect.fromLTWH(0, 0, src.width.toDouble(), src.height.toDouble()));
+
+/// Extracts only pixels selected by [mask] inside [bounds] (multiplying source
+/// alpha by `maskAlpha / 255`) into a tight `bounds.width x bounds.height` raster.
+Raster extractMaskedBounds(Raster src, Raster mask, Rect bounds) {
+  final x0 = bounds.left.floor().clamp(0, src.width);
+  final y0 = bounds.top.floor().clamp(0, src.height);
+  final x1 = bounds.right.ceil().clamp(0, src.width);
+  final y1 = bounds.bottom.ceil().clamp(0, src.height);
+  final bw = x1 - x0;
+  final bh = y1 - y0;
+  if (bw <= 0 || bh <= 0) return Raster(0, 0);
+
+  final out = Raster(bw, bh);
+  final sb = src.bytes, mb = mask.bytes, ob = out.bytes;
+  final mx1 = math.min(x1, mask.width);
+  final my1 = math.min(y1, mask.height);
+  final sw = src.width, mw = mask.width;
+  for (var sy = y0; sy < my1; sy++) {
+    final dy = sy - y0;
+    final sRow = sy * sw;
+    final mRow = sy * mw;
+    final dRow = dy * bw;
+    for (var sx = x0; sx < mx1; sx++) {
+      final mi = (mRow + sx) * 4;
+      final ma = mb[mi + 3];
+      if (ma == 0) continue;
+      final si = (sRow + sx) * 4;
+      final sa = sb[si + 3];
+      if (sa == 0) continue;
+      final di = (dRow + sx - x0) * 4;
+      ob[di] = sb[si];
+      ob[di + 1] = sb[si + 1];
+      ob[di + 2] = sb[si + 2];
+      ob[di + 3] = ma == 255 ? sa : (sa * ma + 127) ~/ 255;
+    }
+  }
+  return out;
+}
+
+/// Erases pixels in [target] proportionally to [mask] alpha (`1 - m / 255`).
+void clearMasked(Raster target, Raster mask) {
+  final tb = target.bytes, mb = mask.bytes;
+  if (target.width == mask.width && target.height == mask.height) {
+    for (var i = 0; i < tb.length; i += 4) {
+      final ma = mb[i + 3];
+      if (ma == 0) continue;
+      if (ma == 255) {
+        tb[i] = 0;
+        tb[i + 1] = 0;
+        tb[i + 2] = 0;
+        tb[i + 3] = 0;
+      } else {
+        final ta = tb[i + 3];
+        if (ta > 0) {
+          tb[i + 3] = (ta * (255 - ma) + 127) ~/ 255;
+        }
+      }
+    }
+    return;
+  }
+
+  final w = math.min(target.width, mask.width);
+  final h = math.min(target.height, mask.height);
+  final tw = target.width, mw = mask.width;
+  for (var y = 0; y < h; y++) {
+    final tRow = y * tw, mRow = y * mw;
+    for (var x = 0; x < w; x++) {
+      final ma = mb[(mRow + x) * 4 + 3];
+      if (ma == 0) continue;
+      final ti = (tRow + x) * 4;
+      if (ma == 255) {
+        tb[ti] = 0;
+        tb[ti + 1] = 0;
+        tb[ti + 2] = 0;
+        tb[ti + 3] = 0;
+      } else {
+        final ta = tb[ti + 3];
+        if (ta > 0) {
+          tb[ti + 3] = (ta * (255 - ma) + 127) ~/ 255;
+        }
+      }
+    }
+  }
 }

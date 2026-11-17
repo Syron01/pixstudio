@@ -1,5 +1,8 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
+/// Tonal design tokens. Surfaces separate by tone (background → panel → well
+/// → pill), never by outline borders. The accent is a neutral ink/paper tone,
+/// so selected states read as a step in tone rather than a splash of hue.
 class PxTokens {
   const PxTokens({
     required this.bg,
@@ -14,11 +17,37 @@ class PxTokens {
     required this.pillText,
     required this.danger,
     required this.canvasBg,
+    this.paper = const Color(0xFFFFFFF0),
+    this.onPaper = const Color(0xFF1C1B18),
+    this.bar = const Color(0xFFF1F0EE),
+    this.onBar = const Color(0xFF1C1B18),
+    this.link = const Color(0xFF1C1B18),
+    this.well = const Color(0xFFF5F5F5),
+    this.chip = const Color(0xDBFAFAFA),
   });
+
+  /// Gallery page background and its text.
+  final Color paper;
+  final Color onPaper;
+
+  /// Solid top/bottom chrome bars and their icons.
+  final Color bar;
+  final Color onBar;
+
+  /// Action text color ("Select", "Edit", "Back").
+  final Color link;
+
+  /// Inset tonal surface inside panels (fields, tracks, category rails).
+  final Color well;
+
+  /// Round translucent chips floating over the canvas.
+  final Color chip;
 
   final Color bg;
   final Color bgGlow;
   final Color panel;
+
+  /// Kept for API compatibility; always transparent — separation is tonal.
   final Color panelBorder;
   final Color text;
   final Color muted;
@@ -29,38 +58,37 @@ class PxTokens {
   final Color danger;
   final Color canvasBg;
 
-  /// Text/icon color that reads well on top of [accent] (WCAG AA where the
-  /// palette allows it). Used for selected-state fills.
+  /// Text/icon color that reads well on top of [accent].
   Color get onAccent => bestOn(accent);
 
   static const dark = PxTokens(
-    bg: Color(0xFF161310),
-    bgGlow: Color(0x33FF9EBB),
-    panel: Color(0x14FFFFFF),
-    panelBorder: Color(0x24FFFFFF),
-    text: Color(0xFFF2EDE4),
-    muted: Color(0xFFA79E93),
-    accent: Color(0xFFF6C9D4),
-    glow: Color(0xFFFF9EBB),
-    pill: Color(0xFF26221E),
-    pillText: Color(0xFFF2EDE4),
+    bg: Color(0xFF000000),
+    bgGlow: Color(0x00000000),
+    panel: Color(0xF5101010),
+    panelBorder: Color(0x00000000),
+    text: Color(0xFFF5F5F5),
+    muted: Color(0xFF9A9A9A),
+    accent: Color(0xFFF5F5F5),
+    glow: Color(0xFFF5F5F5),
+    pill: Color(0xFFF5F5F5),
+    pillText: Color(0xFF141414),
     danger: Color(0xFFE4573D),
-    canvasBg: Color(0xFF201D1A),
+    canvasBg: Color(0xFF0A0A0A),
   );
 
   static const light = PxTokens(
-    bg: Color(0xFFF2EDE6),
-    bgGlow: Color(0x40FF9EBB),
-    panel: Color(0xB3FFFFFF),
-    panelBorder: Color(0x1F000000),
-    text: Color(0xFF201D1A),
-    muted: Color(0xFF7C746A),
-    accent: Color(0xFFD96C9F),
-    glow: Color(0xFFFF9EBB),
-    pill: Color(0xFF26221E),
-    pillText: Color(0xFFF2EDE4),
-    danger: Color(0xFFE4573D),
-    canvasBg: Color(0xFFE7E0D6),
+    bg: Color(0xFFFFFFF0),
+    bgGlow: Color(0x00000000),
+    panel: Color(0xF7FAFAFA),
+    panelBorder: Color(0x00000000),
+    text: Color(0xFF1C1B18),
+    muted: Color(0xFF6E6C66),
+    accent: Color(0xFF1C1B18),
+    glow: Color(0xFF1C1B18),
+    pill: Color(0xFF1C1B18),
+    pillText: Color(0xFFFAFAFA),
+    danger: Color(0xFFC8442E),
+    canvasBg: Color(0xFFEAE8E1),
   );
 }
 
@@ -80,8 +108,7 @@ enum PxDensity {
 /// Plain data describing the user's appearance choices.
 class PxAppearance {
   const PxAppearance({
-    this.themeId = 'dark',
-    this.accent,
+    this.themeId = 'ivory',
     this.cornerRadius = 22,
     this.glass = true,
     this.uiScale = 1.0,
@@ -89,17 +116,14 @@ class PxAppearance {
   });
 
   final String themeId;
-
-  /// Null means "use the theme's own accent".
-  final Color? accent;
   final double cornerRadius;
   final bool glass;
   final double uiScale;
   final PxDensity density;
 }
 
-/// A named palette. Everything else (panels, borders, pills, muted text)
-/// is derived from these few colors so every theme stays coherent.
+/// A named palette. Everything else (panels, wells, pills, muted text) is
+/// derived from these few colors so every theme stays coherent and tonal.
 class PxThemeDef {
   const PxThemeDef({
     required this.id,
@@ -107,8 +131,9 @@ class PxThemeDef {
     required this.isDark,
     required this.bg,
     required this.surface,
-    required this.accent,
     required this.text,
+    this.paper,
+    this.canvas,
   });
 
   final String id;
@@ -116,43 +141,61 @@ class PxThemeDef {
   final bool isDark;
   final Color bg;
   final Color surface;
-  final Color accent;
   final Color text;
 
-  PxTokens tokens({bool glass = true, Color? accent}) {
-    // Surfaces are (nearly) opaque. There is no backdrop blur, so the canvas
-    // never smears into the panels; "glass" only means a hint of see-through.
+  /// Optional gallery page color; defaults to [bg].
+  final Color? paper;
+
+  /// Optional editor workspace color around the canvas.
+  final Color? canvas;
+
+  PxTokens tokens({bool glass = true}) {
     final panelAlpha = glass ? (isDark ? 0.96 : 0.97) : 1.0;
     final panel = surface.withValues(alpha: panelAlpha);
-    // Opaque composite of the panel over the page background. Contrast is
-    // enforced against this, so translucency cannot break WCAG AA.
     final panelOpaque = Color.alphaBlend(panel, bg);
     final edge = isDark ? const Color(0xFFFFFFFF) : const Color(0xFF000000);
-    // Accent must be at least 3:1 against panels (UI component contrast).
-    final a = readableOn(accent ?? this.accent, [panelOpaque],
-        towards: edge, min: 3.0);
-    // Body text meets 4.5:1 on both the panel and the page background.
+    // Monochrome accent: the text ink (light) or paper (dark), nudged only if
+    // it would fail UI-component contrast. Selected = a tone, not a hue.
+    final a = readableOn(text, [panelOpaque, bg], towards: edge, min: 3.0);
     final body = readableOn(text, [panelOpaque, bg], towards: edge);
     final muted = readableOn(
-      Color.lerp(body, bg, 0.42)!,
+      Color.lerp(body, bg, 0.45)!,
       [panelOpaque, bg],
       towards: body,
     );
-    final pill = isDark ? surface : body;
-    final pillText = isDark ? body : bg;
+    final pill = a;
+    final pillText = readableOn(bestOn(a), [pill]);
+    final paperC = paper ?? bg;
+    final onPaperC = bestOn(paperC) == const Color(0xFFFFFFFF)
+        ? const Color(0xFFF5F5F5)
+        : const Color(0xFF1C1B18);
+    final barC = isDark
+        ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.07)!
+        : Color.lerp(surface, text, 0.05)!;
+    final wellC = isDark
+        ? Color.lerp(surface, const Color(0xFF000000), 0.45)!
+        : Color.lerp(surface, text, 0.06)!;
+    final work = canvas ?? Color.lerp(bg, text, isDark ? 0.05 : 0.06)!;
     return PxTokens(
+      paper: paperC,
+      onPaper: onPaperC,
+      bar: barC,
+      onBar: bestOn(barC),
+      link: readableOn(a, [barC], min: 3.0),
+      well: wellC,
+      chip: surface.withValues(alpha: isDark ? 0.82 : 0.86),
       bg: bg,
-      bgGlow: a.withValues(alpha: isDark ? 0.20 : 0.25),
+      bgGlow: const Color(0x00000000),
       panel: panel,
-      panelBorder: body.withValues(alpha: isDark ? 0.14 : 0.13),
+      panelBorder: const Color(0x00000000),
       text: body,
       muted: muted,
       accent: a,
       glow: a,
       pill: pill,
-      pillText: readableOn(pillText, [pill]),
-      danger: const Color(0xFFE4573D),
-      canvasBg: Color.lerp(bg, text, isDark ? 0.06 : 0.07)!,
+      pillText: pillText,
+      danger: const Color(0xFFC8442E),
+      canvasBg: work,
     );
   }
 }
@@ -203,204 +246,49 @@ Color readableOn(
 class PxThemes {
   PxThemes._();
 
+  /// Exactly four themes: two light (Ivory is the default, built from the
+  /// Silk Ivory / Cloud Mist / Moonstone / Muted Sage palette) and two dark
+  /// (pure OLED black and warm Charcoal).
   static const List<PxThemeDef> all = [
     PxThemeDef(
-      id: 'dark',
-      name: 'Dark',
-      isDark: true,
-      bg: Color(0xFF161310),
-      surface: Color(0xFF2A2521),
-      accent: Color(0xFFF6C9D4),
-      text: Color(0xFFF2EDE4),
+      id: 'ivory',
+      name: 'Ivory',
+      isDark: false,
+      bg: Color(0xFFFFFFF0), // Silk Ivory
+      surface: Color(0xFFFAFAFA), // Cloud Mist
+      text: Color(0xFF1C1B18),
+      paper: Color(0xFFFFFFF0),
+      canvas: Color(0xFFEAE8E1), // Muted Sage
     ),
     PxThemeDef(
-      id: 'light',
-      name: 'Light',
+      id: 'cloud',
+      name: 'Cloud',
       isDark: false,
-      bg: Color(0xFFF2EDE6),
-      surface: Color(0xFFFFFFFF),
-      accent: Color(0xFFD96C9F),
-      text: Color(0xFF201D1A),
-    ),
-    PxThemeDef(
-      id: 'snow',
-      name: 'Snow',
-      isDark: false,
-      bg: Color(0xFFF7F9FC),
-      surface: Color(0xFFFFFFFF),
-      accent: Color(0xFF3B82C4),
-      text: Color(0xFF1B2430),
+      bg: Color(0xFFF5F5F5), // Moonstone Gray
+      surface: Color(0xFFFAFAFA),
+      text: Color(0xFF1B1D20),
+      paper: Color(0xFFF5F5F5),
+      canvas: Color(0xFFE4E6E9),
     ),
     PxThemeDef(
       id: 'oled',
-      name: 'OLED Black',
+      name: 'OLED',
       isDark: true,
       bg: Color(0xFF000000),
-      surface: Color(0xFF121212),
-      accent: Color(0xFF00E5C3),
-      text: Color(0xFFFFFFFF),
+      surface: Color(0xFF101010),
+      text: Color(0xFFF5F5F5),
+      paper: Color(0xFF000000),
+      canvas: Color(0xFF0A0A0A),
     ),
     PxThemeDef(
-      id: 'night',
-      name: 'Night',
+      id: 'charcoal',
+      name: 'Charcoal',
       isDark: true,
-      bg: Color(0xFF0E1320),
-      surface: Color(0xFF1A2134),
-      accent: Color(0xFF8AB4FF),
-      text: Color(0xFFE6EAF5),
-    ),
-    PxThemeDef(
-      id: 'cherry',
-      name: 'Cherry',
-      isDark: true,
-      bg: Color(0xFF2A0A12),
-      surface: Color(0xFF3D1420),
-      accent: Color(0xFFFF4D6D),
-      text: Color(0xFFFFE8EC),
-    ),
-    PxThemeDef(
-      id: 'gray',
-      name: 'Gray',
-      isDark: true,
-      bg: Color(0xFF2B2D31),
-      surface: Color(0xFF3A3D43),
-      accent: Color(0xFFA7B1C2),
-      text: Color(0xFFE4E6EB),
-    ),
-    PxThemeDef(
-      id: 'dark_blue',
-      name: 'Dark Blue',
-      isDark: true,
-      bg: Color(0xFF0B1A33),
-      surface: Color(0xFF14284B),
-      accent: Color(0xFF4DA3FF),
-      text: Color(0xFFDDEBFF),
-    ),
-    PxThemeDef(
-      id: 'sakura',
-      name: 'Sakura',
-      isDark: false,
-      bg: Color(0xFFFDF1F5),
-      surface: Color(0xFFFFFFFF),
-      accent: Color(0xFFE77FA4),
-      text: Color(0xFF4A2B37),
-    ),
-    PxThemeDef(
-      id: 'forest',
-      name: 'Forest',
-      isDark: true,
-      bg: Color(0xFF13221A),
-      surface: Color(0xFF1D3327),
-      accent: Color(0xFF7BD389),
-      text: Color(0xFFE3F1E6),
-    ),
-    PxThemeDef(
-      id: 'ocean',
-      name: 'Ocean',
-      isDark: true,
-      bg: Color(0xFF0F2B3D),
-      surface: Color(0xFF164156),
-      accent: Color(0xFF38C2D6),
-      text: Color(0xFFE2F6FA),
-    ),
-    PxThemeDef(
-      id: 'sunset',
-      name: 'Sunset',
-      isDark: true,
-      bg: Color(0xFF2D1B1E),
-      surface: Color(0xFF3F262A),
-      accent: Color(0xFFFF8A4C),
-      text: Color(0xFFFFEFE6),
-    ),
-    PxThemeDef(
-      id: 'lavender',
-      name: 'Lavender',
-      isDark: false,
-      bg: Color(0xFFF3EFFA),
-      surface: Color(0xFFFFFFFF),
-      accent: Color(0xFF8E6CD8),
-      text: Color(0xFF2D2344),
-    ),
-    PxThemeDef(
-      id: 'mint',
-      name: 'Mint',
-      isDark: false,
-      bg: Color(0xFFEEF8F3),
-      surface: Color(0xFFFFFFFF),
-      accent: Color(0xFF2FA887),
-      text: Color(0xFF17332A),
-    ),
-    PxThemeDef(
-      id: 'coffee',
-      name: 'Coffee',
-      isDark: true,
-      bg: Color(0xFF2A1F18),
-      surface: Color(0xFF3B2D23),
-      accent: Color(0xFFD9A066),
-      text: Color(0xFFF3E6D8),
-    ),
-    PxThemeDef(
-      id: 'nord',
-      name: 'Nord',
-      isDark: true,
-      bg: Color(0xFF2E3440),
-      surface: Color(0xFF3B4252),
-      accent: Color(0xFF88C0D0),
-      text: Color(0xFFECEFF4),
-    ),
-    PxThemeDef(
-      id: 'solarized_light',
-      name: 'Solarized Light',
-      isDark: false,
-      bg: Color(0xFFFDF6E3),
-      surface: Color(0xFFEEE8D5),
-      accent: Color(0xFF268BD2),
-      text: Color(0xFF586E75),
-    ),
-    PxThemeDef(
-      id: 'solarized_dark',
-      name: 'Solarized Dark',
-      isDark: true,
-      bg: Color(0xFF002B36),
-      surface: Color(0xFF073642),
-      accent: Color(0xFF2AA198),
-      text: Color(0xFF93A1A1),
-    ),
-    PxThemeDef(
-      id: 'dracula',
-      name: 'Dracula',
-      isDark: true,
-      bg: Color(0xFF282A36),
-      surface: Color(0xFF343746),
-      accent: Color(0xFFBD93F9),
-      text: Color(0xFFF8F8F2),
-    ),
-    PxThemeDef(
-      id: 'monokai',
-      name: 'Monokai',
-      isDark: true,
-      bg: Color(0xFF272822),
-      surface: Color(0xFF3E3D32),
-      accent: Color(0xFFA6E22E),
-      text: Color(0xFFF8F8F2),
-    ),
-    PxThemeDef(
-      id: 'high_contrast',
-      name: 'High Contrast',
-      isDark: true,
-      bg: Color(0xFF000000),
-      surface: Color(0xFF1A1A1A),
-      accent: Color(0xFFFFFF00),
-      text: Color(0xFFFFFFFF),
-    ),
-    PxThemeDef(
-      id: 'paper',
-      name: 'Paper',
-      isDark: false,
-      bg: Color(0xFFF4ECD8),
-      surface: Color(0xFFFBF7EC),
-      accent: Color(0xFF9C6B30),
-      text: Color(0xFF3B2F20),
+      bg: Color(0xFF161616),
+      surface: Color(0xFF202020),
+      text: Color(0xFFEAE8E1),
+      paper: Color(0xFF161616),
+      canvas: Color(0xFF1C1C1C),
     ),
   ];
 
@@ -408,22 +296,10 @@ class PxThemes {
       all.firstWhere((t) => t.id == id, orElse: () => all.first);
 }
 
-/// Accent colors offered in settings. The "theme default" option is null.
-const List<Color> pxAccentPresets = [
-  Color(0xFFF6C9D4),
-  Color(0xFFFF4D6D),
-  Color(0xFFFF8A4C),
-  Color(0xFFFFD166),
-  Color(0xFF6BCB77),
-  Color(0xFF2AA198),
-  Color(0xFF4DA3FF),
-  Color(0xFF8E6CD8),
-];
-
 class Px {
   Px._();
 
-  static PxTokens _tokens = PxTokens.dark;
+  static PxTokens _tokens = PxTokens.light;
   static double _cardRadius = 22;
   static bool _glass = true;
   static double _uiScale = 1.0;
@@ -434,7 +310,7 @@ class Px {
   static double get radiusCard => _cardRadius;
 
   /// Panel radius. Kept const because GlassPanel uses it as a const default.
-  static const double radiusPanel = 28;
+  static const double radiusPanel = 22;
 
   /// Backdrop blur sigma. Zero when glass blur is turned off.
   static double get blur => _glass ? 24 : 0;
@@ -445,7 +321,7 @@ class Px {
   static ThemeData theme(PxAppearance a) {
     final def = PxThemes.byId(a.themeId);
     final dark = def.isDark;
-    final t = def.tokens(glass: a.glass, accent: a.accent);
+    final t = def.tokens(glass: a.glass);
     _tokens = t;
     _cardRadius = a.cornerRadius;
     _glass = a.glass;
@@ -469,6 +345,12 @@ class Px {
         displayColor: t.text,
         fontFamily: 'Manrope',
       ),
+      switchTheme: SwitchThemeData(
+        thumbColor: WidgetStatePropertyAll(t.pillText),
+        trackColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.selected) ? t.accent : t.muted),
+        trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
+      ),
       tooltipTheme: TooltipThemeData(
         textStyle: TextStyle(color: t.pillText, fontSize: 12),
         decoration: BoxDecoration(
@@ -485,7 +367,7 @@ class Px {
     FontWeight weight = FontWeight.w300,
     Color? color,
   }) => TextStyle(
-    fontFamily: 'Space Grotesk',
+    fontFamily: 'Manrope',
     fontSize: size,
     fontWeight: weight,
     color: color ?? of(context).text,

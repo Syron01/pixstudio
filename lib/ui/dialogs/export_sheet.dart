@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
+import '../../core/blend.dart';
 import '../../core/raster.dart';
 import '../../engine/document.dart';
 import '../../platform/export.dart';
@@ -13,12 +14,39 @@ Future<void> showExportSheet(BuildContext context, EditorController c) {
   return showPxSheet<void>(context, _ExportSheet(c: c));
 }
 
-// GIF encoding of many frames is heavy; keep it off the UI isolate.
-Uint8List _encodeGifJob((List<Raster>, double) job) =>
-    Exporter.encodeGif(job.$1, job.$2);
+class _LayerJob {
+  const _LayerJob(
+      this.raster, this.opacity, this.blend, this.clipped, this.visible);
 
-// controller.composite only handles the active frame; GIF needs every frame.
-Raster _compositeFrame(Frame f, int w, int h, {bool white = false}) {
+  final Raster? raster;
+  final double opacity;
+  final PixBlend blend;
+  final bool clipped;
+  final bool visible;
+}
+
+List<_LayerJob> _snapshotLayers(List<PaintLayer> layers) {
+  return [
+    for (var i = 0; i < layers.length; i++)
+      _LayerJob(
+        (layers[i].visible ||
+                (i + 1 < layers.length &&
+                    layers[i + 1].visible &&
+                    layers[i + 1].clipped))
+            ? layers[i].raster
+            : null,
+        layers[i].opacity,
+        layers[i].blend,
+        layers[i].clipped,
+        layers[i].visible,
+      ),
+  ];
+}
+
+// Keep compositing + image encoding off the UI isolate so large 2048x2048
+// exports never freeze the spinner.
+Raster _compositeLayers(List<_LayerJob> layers, int w, int h,
+    {bool white = false}) {
   final out = Raster(w, h);
   if (white) {
     for (var i = 0; i < out.bytes.length; i += 4) {
@@ -28,24 +56,42 @@ Raster _compositeFrame(Frame f, int w, int h, {bool white = false}) {
       out.bytes[i + 3] = 255;
     }
   }
-  final layers = f.layers;
   for (var i = 0; i < layers.length; i++) {
     final l = layers[i];
-    if (!l.visible) continue;
+    final r = l.raster;
+    if (!l.visible || r == null) continue;
     if (l.clipped && i > 0) {
-      final below = layers[i - 1];
-      final tmp = below.raster.clone();
-      tmp.composite(l.raster, opacity: l.opacity, mode: l.blend);
+      final below = layers[i - 1].raster;
+      if (below == null) continue;
+      final tmp = below.clone();
+      tmp.composite(r, opacity: l.opacity, mode: l.blend);
       for (var p = 3; p < tmp.bytes.length; p += 4) {
-        tmp.bytes[p] = (tmp.bytes[p] * below.raster.bytes[p] / 255).round();
+        tmp.bytes[p] = (tmp.bytes[p] * below.bytes[p] / 255).round();
       }
       out.composite(tmp);
     } else {
-      out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+      out.composite(r, opacity: l.opacity, mode: l.blend);
     }
   }
   return out;
 }
+
+Uint8List _encodePngJob((List<_LayerJob>, int, int, bool) job) =>
+    _compositeLayers(job.$1, job.$2, job.$3, white: job.$4).encodePng();
+
+Uint8List _encodeJpegJob((List<_LayerJob>, int, int) job) =>
+    _compositeLayers(job.$1, job.$2, job.$3, white: true).encodeJpeg();
+
+Uint8List _encodeGifFramesJob((List<List<_LayerJob>>, int, int, double) job) {
+  final frames = [
+    for (final layers in job.$1)
+      _compositeLayers(layers, job.$2, job.$3, white: true),
+  ];
+  return Exporter.encodeGif(frames, job.$4);
+}
+
+Uint8List _encodeTimelapseJob((List<Raster>, double) job) =>
+    Exporter.encodeGif(job.$1, job.$2);
 
 class _ExportSheet extends StatefulWidget {
   const _ExportSheet({required this.c});
@@ -75,21 +121,25 @@ class _ExportSheetState extends State<_ExportSheet> {
   }
 
   Future<bool> _png() async {
-    final bytes = c.composite(white: _white).encodePng();
+    final layers = _snapshotLayers(c.doc.layers);
+    final bytes =
+        await compute(_encodePngJob, (layers, c.doc.width, c.doc.height, _white));
     return Exporter.saveBytes(bytes, '${c.doc.name}.png');
   }
 
   Future<bool> _jpeg() async {
-    final bytes = c.composite(white: true).encodeJpeg();
+    final layers = _snapshotLayers(c.doc.layers);
+    final bytes =
+        await compute(_encodeJpegJob, (layers, c.doc.width, c.doc.height));
     return Exporter.saveBytes(bytes, '${c.doc.name}.jpg');
   }
 
   Future<bool> _gif() async {
     final frames = [
-      for (final f in c.doc.frames)
-        _compositeFrame(f, c.doc.width, c.doc.height, white: true),
+      for (final f in c.doc.frames) _snapshotLayers(f.layers),
     ];
-    final bytes = await compute(_encodeGifJob, (frames, c.fps));
+    final bytes = await compute(
+        _encodeGifFramesJob, (frames, c.doc.width, c.doc.height, c.fps));
     return Exporter.saveBytes(bytes, '${c.doc.name}.gif');
   }
 
@@ -99,7 +149,7 @@ class _ExportSheetState extends State<_ExportSheet> {
       return false;
     }
     final bytes = await compute(
-        _encodeGifJob, (List<Raster>.of(c.timelapseFrames), c.fps));
+        _encodeTimelapseJob, (List<Raster>.of(c.timelapseFrames), c.fps));
     return Exporter.saveBytes(bytes, '${c.doc.name}-timelapse.gif');
   }
 
@@ -116,6 +166,7 @@ class _ExportSheetState extends State<_ExportSheet> {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
+    final timelapseCount = c.timelapseFrames.length;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -133,7 +184,39 @@ class _ExportSheetState extends State<_ExportSheet> {
               ),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            color: t.well,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _infoItem(
+                context,
+                Icons.aspect_ratio_outlined,
+                '${c.doc.width} × ${c.doc.height} px',
+              ),
+              _infoItem(
+                context,
+                Icons.layers_outlined,
+                '${c.doc.layers.length} ${tr(context, 'Layers')}',
+              ),
+              if (c.doc.frames.length > 1)
+                _infoItem(
+                  context,
+                  Icons.movie_outlined,
+                  '${c.doc.frames.length} ${tr(context, 'Frame')}',
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 10),
         Tooltip(
           message: tr(context, 'White background'),
           child: Row(
@@ -162,12 +245,68 @@ class _ExportSheetState extends State<_ExportSheet> {
             _pill('Export PNG', Icons.image_outlined, () => _run(_png)),
             _pill('Export JPEG', Icons.photo_outlined, () => _run(_jpeg)),
             _pill('Export GIF', Icons.gif_box_outlined, () => _run(_gif)),
-            _pill('Export timelapse', Icons.timelapse_outlined,
-                () => _run(_timelapse)),
+            _timelapsePill(context, timelapseCount),
             _pill('Save project', Icons.save_outlined, _saveProject),
           ],
         ),
       ],
+    );
+  }
+
+  Widget _infoItem(BuildContext context, IconData icon, String label) {
+    final t = Px.of(context);
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: 14, color: t.muted),
+        const SizedBox(width: 5),
+        Text(label, style: Px.body(context, 12, color: t.muted)),
+      ],
+    );
+  }
+
+  Widget _timelapsePill(BuildContext context, int count) {
+    final t = Px.of(context);
+    final label = tr(context, 'Export timelapse');
+    return Tooltip(
+      message: label,
+      child: Material(
+        color: t.pill,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: _busy ? null : () => _run(_timelapse),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.timelapse_outlined, size: 14, color: t.pillText),
+                const SizedBox(width: 8),
+                Text(
+                  label,
+                  style: Px.body(context, 12,
+                      weight: FontWeight.w600, color: t.pillText),
+                ),
+                const SizedBox(width: 6),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  decoration: BoxDecoration(
+                    color: t.pillText.withValues(alpha: 0.16),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    '$count',
+                    style: Px.body(context, 10,
+                        weight: FontWeight.w700, color: t.pillText),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

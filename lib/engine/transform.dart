@@ -29,19 +29,28 @@ class Affine {
   }
 
   /// Apply to raster with bilinear sampling; output same size.
-  Raster apply(Raster src) {
+  Raster apply(Raster src) => applyAt(src, src.width, src.height, 0, 0);
+
+  /// Apply to [src] positioned at ([srcOffsetX], [srcOffsetY]) in output
+  /// coordinates, returning a [outW] x [outH] raster.
+  Raster applyAt(Raster src, int outW, int outH, double srcOffsetX, double srcOffsetY) {
     final det = a * d - b * c;
-    if (det == 0) return src.clone();
+    if (det == 0) {
+      final out = Raster(outW, outH);
+      out.composite(src, dx: srcOffsetX.round(), dy: srcOffsetY.round());
+      return out;
+    }
     final ia = d / det, ib = -b / det, ic = -c / det, id = a / det;
-    final itx = -(ia * tx + ib * ty), ity = -(ic * tx + id * ty);
-    final out = Raster(src.width, src.height);
-    for (var y = 0; y < src.height; y++) {
-      for (var x = 0; x < src.width; x++) {
+    final itx = -(ia * tx + ib * ty) - srcOffsetX;
+    final ity = -(ic * tx + id * ty) - srcOffsetY;
+    final out = Raster(outW, outH);
+    for (var y = 0; y < outH; y++) {
+      for (var x = 0; x < outW; x++) {
         final fx = ia * x + ib * y + itx;
         final fy = ic * x + id * y + ity;
         final x0 = fx.floor(), y0 = fy.floor();
         if (x0 < -1 || y0 < -1 || x0 >= src.width || y0 >= src.height) continue;
-        final tx = fx - x0, ty = fy - y0;
+        final tx0 = fx - x0, ty0 = fy - y0;
         final oi = out.idx(x, y);
         for (var ch = 0; ch < 4; ch++) {
           double v = 0;
@@ -49,7 +58,7 @@ class Affine {
             for (var dx = 0; dx <= 1; dx++) {
               final sx = (x0 + dx).clamp(0, src.width - 1);
               final sy = (y0 + dy).clamp(0, src.height - 1);
-              final w = (dx == 1 ? tx : 1 - tx) * (dy == 1 ? ty : 1 - ty);
+              final w = (dx == 1 ? tx0 : 1 - tx0) * (dy == 1 ? ty0 : 1 - ty0);
               v += src.bytes[src.idx(sx, sy) + ch] * w;
             }
           }

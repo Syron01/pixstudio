@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../core/raster.dart';
@@ -24,6 +26,9 @@ const List<CanvasPreset> kCanvasPresets = [
   CanvasPreset('Instagram', 1080, 1080),
   CanvasPreset('Twitter header', 1500, 500),
   CanvasPreset('Phone wallpaper', 1080, 1920),
+  CanvasPreset('Story / Reels', 1080, 1920),
+  CanvasPreset('Pixel Art', 64, 64),
+  CanvasPreset('Comic / Manga', 1748, 2480),
   CanvasPreset('Custom', null, null),
 ];
 
@@ -50,7 +55,7 @@ class NewProjectDialog extends StatefulWidget {
 }
 
 class _NewProjectDialogState extends State<NewProjectDialog> {
-  static const int _customIndex = 7;
+  static final int _customIndex = kCanvasPresets.indexWhere((p) => p.isCustom);
 
   late final TextEditingController _name = TextEditingController(
     text: 'Untitled',
@@ -86,8 +91,8 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   void _onDimEdited() {
-    if (_applyingPreset) return;
-    if (_preset != _customIndex) setState(() => _preset = _customIndex);
+    if (_applyingPreset || !mounted) return;
+    setState(() => _preset = _customIndex);
   }
 
   void _applyPreset(int i) {
@@ -101,8 +106,43 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     setState(() => _preset = i);
   }
 
+  void _swapDimensions() {
+    final wText = _width.text;
+    final hText = _height.text;
+    _applyingPreset = true;
+    _width.text = hText;
+    _height.text = wText;
+    _applyingPreset = false;
+    final w = _dim(_width, 2048);
+    final h = _dim(_height, 2048);
+    final cur = kCanvasPresets[_preset];
+    final stillMatches = !cur.isCustom && cur.width == w && cur.height == h;
+    setState(() {
+      if (!stillMatches) _preset = _customIndex;
+    });
+  }
+
   int _dim(TextEditingController controller, int fallback) =>
       (int.tryParse(controller.text.trim()) ?? fallback).clamp(16, 8192);
+
+  String _formatRatio(int w, int h) {
+    final g = w.gcd(h);
+    final rw = w ~/ g;
+    final rh = h ~/ g;
+    if (rw <= 32 && rh <= 32) return '$rw:$rh';
+    if (w >= h) return '${(w / h).toStringAsFixed(2)}:1';
+    return '1:${(h / w).toStringAsFixed(2)}';
+  }
+
+  String _infoSummary(int w, int h) {
+    final mp = (w * h) / 1000000.0;
+    final mpText = mp >= 0.1 ? mp.toStringAsFixed(2) : mp.toStringAsFixed(3);
+    final ratio = _formatRatio(w, h);
+    final bytesPerLayer = w * h * 4;
+    final maxLayers = (512 * 1024 * 1024 ~/ bytesPerLayer).clamp(4, 256);
+    final layersText = maxLayers >= 256 ? '256+ layers' : '~$maxLayers layers';
+    return '$w × $h px • $mpText MP • $ratio • $layersText';
+  }
 
   void _create() {
     final w = _dim(_width, 2048);
@@ -141,15 +181,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     ),
   );
 
-  Widget _header(BuildContext context, PxTokens t) => Padding(
-    padding: const EdgeInsets.fromLTRB(24, 20, 12, 12),
+  Widget _header(BuildContext context, PxTokens t, double hPad) => Padding(
+    padding: EdgeInsets.fromLTRB(hPad, 18, 12, 10),
     child: Row(
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(tr(context, 'New canvas'), style: Px.display(context, 26)),
+              Text(tr(context, 'New canvas'), style: Px.display(context, 24)),
               const SizedBox(height: 4),
               Text(
                 tr(context, 'Pick a size and a background.'),
@@ -160,6 +200,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
         ),
         IconButton(
           tooltip: tr(context, 'Cancel'),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           icon: Icon(Icons.close, color: t.muted),
           onPressed: () => Navigator.pop(context),
         ),
@@ -169,7 +210,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
 
   Widget _sizeGrid(BuildContext context, PxTokens t) => LayoutBuilder(
     builder: (context, c) {
-      final cols = c.maxWidth >= 440 ? 3 : 2;
+      final cols = c.maxWidth >= 420 ? 3 : 2;
       const gap = 8.0;
       final tileW = (c.maxWidth - gap * (cols - 1)) / cols;
       return Wrap(
@@ -192,7 +233,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
 
   Widget _dimensions(BuildContext context, PxTokens t, int w, int h) {
     final aspect = w / h;
-    const box = 44.0;
+    const box = 40.0;
     final previewW = aspect >= 1 ? box : box * aspect;
     final previewH = aspect >= 1 ? box / aspect : box;
     return Column(
@@ -215,7 +256,30 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Tooltip(
+                message: tr(context, 'Swap Width / Height'),
+                child: Material(
+                  color: t.well,
+                  shape: const CircleBorder(),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: _swapDimensions,
+                    customBorder: const CircleBorder(),
+                    child: SizedBox(
+                      width: 44,
+                      height: 44,
+                      child: Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 20,
+                        color: t.text,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -230,25 +294,54 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 8),
             SizedBox(
               width: box,
-              height: box,
+              height: 44,
               child: Center(
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 200),
                   curve: Curves.easeOutCubic,
-                  width: previewW,
-                  height: previewH,
+                  width: math.max(6, previewW),
+                  height: math.max(6, previewH),
                   decoration: BoxDecoration(
-                    color: t.panel,
+                    color: t.canvasBg,
+                    border: Border.all(
+                      color: t.muted.withValues(alpha: 0.45),
+                      width: 1,
+                    ),
                     borderRadius: BorderRadius.circular(3),
-                    border: Border.all(color: t.accent, width: 1.2),
                   ),
                 ),
               ),
             ),
           ],
+        ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+          decoration: BoxDecoration(
+            color: t.well,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.aspect_ratio_rounded, size: 16, color: t.muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _infoSummary(w, h),
+                  style: Px.body(
+                    context,
+                    12,
+                    weight: FontWeight.w600,
+                    color: t.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
         const SizedBox(height: 6),
         Text(
@@ -259,21 +352,27 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     );
   }
 
-  Widget _footer(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(24, 14, 24, 18),
+  Widget _footer(BuildContext context, double hPad) => Padding(
+    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 16),
     child: Row(
       children: [
-        PxPill(
-          label: tr(context, 'Cancel'),
-          filled: false,
-          onTap: () => Navigator.pop(context),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: PxPill(
+            label: tr(context, 'Cancel'),
+            filled: false,
+            onTap: () => Navigator.pop(context),
+          ),
         ),
         const Spacer(),
-        PxPill(
-          label: tr(context, 'Create'),
-          icon: Icons.check,
-          selected: true,
-          onTap: _create,
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: PxPill(
+            label: tr(context, 'Create'),
+            icon: Icons.check,
+            selected: true,
+            onTap: _create,
+          ),
         ),
       ],
     ),
@@ -284,17 +383,19 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     final t = Px.of(context);
     final w = _dim(_width, 2048);
     final h = _dim(_height, 2048);
+    final screen = MediaQuery.sizeOf(context);
+    final hPad = screen.width < 400 ? 18.0 : 24.0;
     // Dialog provides the Material ancestor PxField needs. The body scrolls
     // while the header and footer stay pinned, so Create is always reachable.
     return Dialog(
       backgroundColor: Colors.transparent,
       surfaceTintColor: Colors.transparent,
       elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: 520,
-          maxHeight: MediaQuery.sizeOf(context).height - 48,
+          maxHeight: math.max(240, screen.height - 36),
         ),
         child: DecoratedBox(
           decoration: BoxDecoration(
@@ -308,10 +409,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                _header(context, t),
+                _header(context, t, hPad),
                 Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 20),
+                    padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 18),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -323,31 +424,35 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                           autofocus: true,
                           onSubmitted: (_) => _create(),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         _fieldLabel(context, tr(context, 'Size')),
                         const SizedBox(height: 8),
                         _sizeGrid(context, t),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         _fieldLabel(context, tr(context, 'Dimensions (px)')),
                         const SizedBox(height: 8),
                         _dimensions(context, t, w, h),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 18),
                         _fieldLabel(context, tr(context, 'Background')),
                         const SizedBox(height: 8),
-                        PxSegmented(
-                          labels: [
-                            tr(context, 'White'),
-                            tr(context, 'Transparent'),
-                          ],
-                          index: _background,
-                          onChanged: (i) => setState(() => _background = i),
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          child: PxSegmented(
+                            expand: true,
+                            labels: [
+                              tr(context, 'White'),
+                              tr(context, 'Transparent'),
+                            ],
+                            index: _background,
+                            onChanged: (i) => setState(() => _background = i),
+                          ),
                         ),
                       ],
                     ),
                   ),
                 ),
                 Divider(height: 1, color: t.panelBorder),
-                _footer(context),
+                _footer(context, hPad),
               ],
             ),
           ),
@@ -389,10 +494,9 @@ class _PresetTile extends StatelessWidget {
       );
     }
     return Material(
-      color: selected ? t.accent.withValues(alpha: 0.12) : Colors.transparent,
+      color: selected ? t.well : Colors.transparent,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
-        side: BorderSide(color: selected ? t.accent : t.panelBorder),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(

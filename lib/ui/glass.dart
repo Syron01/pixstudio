@@ -1,10 +1,10 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-/// Flat, crisp surface: a solid (or barely translucent) fill, a 1px hairline
-/// border and one soft shadow. No backdrop blur and no sheen gradients, so
-/// the canvas behind a panel never bleeds into it.
+/// Flat tonal surface: a solid (or barely translucent) fill that separates
+/// from the page by tone plus one soft shadow. No outline border and no
+/// backdrop blur, so the canvas behind a panel never bleeds into it.
 class GlassPanel extends StatelessWidget {
   const GlassPanel({
     super.key,
@@ -29,12 +29,9 @@ class GlassPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: tint ?? t.panel,
         borderRadius: BorderRadius.circular(radius),
-        border: border
-            ? Border.all(color: t.panelBorder, width: 1)
-            : null,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.12),
+            color: Colors.black.withValues(alpha: t.panel.computeLuminance() > 0.5 ? 0.10 : 0.30),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),
@@ -75,10 +72,7 @@ class GlassCircle extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: selected ? t.accent : t.panel,
-        border: Border.all(
-          color: selected ? Colors.transparent : t.panelBorder,
-        ),
+        color: selected ? t.accent : t.well,
       ),
       child: Icon(
         icon,
@@ -127,7 +121,7 @@ class PxPill extends StatelessWidget {
         ? t.accent
         : filled
             ? t.pill
-            : t.panel;
+            : t.well;
     final Color fg = selected
         ? t.onAccent
         : filled
@@ -143,10 +137,6 @@ class PxPill extends StatelessWidget {
           padding: EdgeInsets.symmetric(
             horizontal: small ? 14 : 20,
             vertical: small ? 8 : 12,
-          ),
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(999),
-            border: filled || selected ? null : Border.all(color: t.panelBorder),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -168,6 +158,8 @@ class PxPill extends StatelessWidget {
   }
 }
 
+/// ibis-style slider: label on the left, value on the right, then a row of
+/// black round minus button, track (blue fill, white knob) and plus button.
 class PxSlider extends StatelessWidget {
   const PxSlider({
     super.key,
@@ -177,6 +169,9 @@ class PxSlider extends StatelessWidget {
     required this.onChanged,
     this.label,
     this.format,
+    this.step,
+    this.checker = false,
+    this.buttons = true,
   });
 
   final double value;
@@ -186,90 +181,177 @@ class PxSlider extends StatelessWidget {
   final String? label;
   final String Function(double)? format;
 
+  /// Amount the -/+ buttons move the value. Defaults to 1% of the range,
+  /// or 1 for integer-like ranges.
+  final double? step;
+
+  /// Draws a transparency checkerboard track (opacity sliders).
+  final bool checker;
+
+  /// Show the round -/+ buttons.
+  final bool buttons;
+
+  double get _step {
+    if (step != null) return step!;
+    final r = max - min;
+    return r >= 20 ? 1 : r / 100;
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    final f = (value - min) / (max - min);
+    final f = max == min ? 0.0 : ((value - min) / (max - min)).clamp(0.0, 1.0);
+    void nudge(double d) => onChanged((value + d).clamp(min, max).toDouble());
+    final track = SizedBox(
+      height: 36,
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final w = c.maxWidth;
+          void set(Offset local) {
+            final v = ((local.dx - 14) / (w - 28)).clamp(0.0, 1.0);
+            onChanged(min + v * (max - min));
+          }
+
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanDown: (d) => set(d.localPosition),
+            onPanUpdate: (d) => set(d.localPosition),
+            child: CustomPaint(
+              size: Size(w, 36),
+              painter: PxTrackPainter(f, t, checker: checker),
+            ),
+          );
+        },
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
         if (label != null)
           Padding(
-            padding: const EdgeInsets.only(bottom: 6),
+            padding: const EdgeInsets.only(left: 2, right: 52),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text(label!,
-                    style: Px.body(context, 11, color: t.muted)),
+                Flexible(
+                  child: Text(label!,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, 15, color: t.text)),
+                ),
                 Text(
                   format != null ? format!(value) : value.round().toString(),
-                  style: Px.body(context, 11,
-                      weight: FontWeight.w600, color: t.text),
+                  style: Px.body(context, 14, color: t.text),
                 ),
               ],
             ),
           ),
-        SizedBox(
-          height: 28,
-          child: LayoutBuilder(
-            builder: (context, c) {
-              final w = c.maxWidth;
-              void set(Offset local) {
-                final v = (local.dx / w).clamp(0.0, 1.0);
-                onChanged(min + v * (max - min));
-              }
-
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanDown: (d) => set(d.localPosition),
-                onPanUpdate: (d) => set(d.localPosition),
-                child: CustomPaint(
-                  size: Size(w, 28),
-                  painter: _SliderPainter(f, t),
-                ),
-              );
-            },
-          ),
+        Row(
+          children: [
+            if (buttons)
+              PxRoundButton(icon: Icons.remove, onTap: () => nudge(-_step)),
+            if (buttons) const SizedBox(width: 4),
+            Expanded(child: track),
+            if (buttons) const SizedBox(width: 4),
+            if (buttons)
+              PxRoundButton(icon: Icons.add, onTap: () => nudge(_step)),
+          ],
         ),
       ],
     );
   }
 }
 
-class _SliderPainter extends CustomPainter {
-  _SliderPainter(this.f, this.t);
+/// Solid tonal circle with a contrasting glyph, the ibis -/+ button.
+class PxRoundButton extends StatelessWidget {
+  const PxRoundButton({
+    super.key,
+    required this.icon,
+    required this.onTap,
+    this.size = 30,
+  });
+
+  final IconData icon;
+  final VoidCallback onTap;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: t.pill,
+        ),
+        child: Icon(icon, size: size * 0.62, color: t.pillText),
+      ),
+    );
+  }
+}
+
+class PxTrackPainter extends CustomPainter {
+  PxTrackPainter(this.f, this.t, {this.checker = false});
   final double f;
   final PxTokens t;
+  final bool checker;
 
   @override
   void paint(Canvas canvas, Size size) {
+    const knobR = 13.0;
     final cy = size.height / 2;
-    final track = Paint()
-      ..color = t.text.withValues(alpha: 0.18)
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(0, cy), Offset(size.width, cy), track);
-    final active = Paint()
-      ..color = t.accent
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(0, cy), Offset(size.width * f, cy), active);
-    final knob = Offset(size.width * f, cy);
-    canvas.drawCircle(knob, 7, Paint()..color = t.text);
-    canvas.drawCircle(
-        knob,
-        7,
+    final x0 = knobR;
+    final x1 = size.width - knobR;
+    final r = RRect.fromLTRBR(x0, cy - 5, x1, cy + 5, const Radius.circular(5));
+    if (checker) {
+      canvas.save();
+      canvas.clipRRect(r);
+      final light = Paint()..color = const Color(0xFFFFFFFF);
+      final dark = Paint()..color = const Color(0xFFBDBDBD);
+      canvas.drawRect(r.outerRect, light);
+      const cell = 5.0;
+      for (var x = x0; x < x1; x += cell) {
+        for (var y = cy - 5; y < cy + 5; y += cell) {
+          final ix = ((x - x0) / cell).round();
+          final iy = ((y - cy + 5) / cell).round();
+          if ((ix + iy).isOdd) canvas.drawRect(Rect.fromLTWH(x, y, cell, cell), dark);
+        }
+      }
+      canvas.drawRect(
+        r.outerRect,
         Paint()
-          ..color = t.accent
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2);
+          ..shader = const LinearGradient(
+            colors: [Color(0x00000000), Color(0xFF000000)],
+          ).createShader(r.outerRect),
+      );
+      canvas.restore();
+    } else {
+      canvas.drawRRect(r, Paint()..color = t.muted.withValues(alpha: 0.30));
+      final fill = RRect.fromLTRBR(
+          x0, cy - 5, x0 + (x1 - x0) * f, cy + 5, const Radius.circular(5));
+      canvas.drawRRect(fill, Paint()..color = t.accent);
+    }
+    final knob = Offset(x0 + (x1 - x0) * f, cy);
+    canvas.drawCircle(
+        knob.translate(0, 1),
+        knobR,
+        Paint()
+          ..color = const Color(0x55000000)
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2));
+    canvas.drawCircle(knob, knobR, Paint()..color = t.pillText);
   }
 
   @override
-  bool shouldRepaint(_SliderPainter old) => old.f != f || old.t != t;
+  bool shouldRepaint(PxTrackPainter old) =>
+      old.f != f || old.t != t || old.checker != checker;
 }
 
+/// Tonal segmented control: an inset well holds the segments; the selected
+/// one lifts to the panel tone. No outline and no divider lines.
 class PxSegmented extends StatelessWidget {
   const PxSegmented({
     super.key,
@@ -277,57 +359,101 @@ class PxSegmented extends StatelessWidget {
     required this.index,
     required this.onChanged,
     this.icons,
+    this.expand = false,
   });
 
   final List<String> labels;
   final int index;
   final ValueChanged<int> onChanged;
   final List<IconData>? icons;
+  final bool expand;
 
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: t.panel,
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: t.panelBorder),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (var i = 0; i < labels.length; i++)
-            GestureDetector(
-              onTap: () => onChanged(i),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 150),
-                padding: const EdgeInsets.symmetric(
-                    horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                  color: i == index ? t.accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icons != null) ...[
-                      Icon(icons![i],
-                          size: 14,
-                          color: i == index ? t.onAccent : t.muted),
-                      const SizedBox(width: 6),
-                    ],
-                    Text(
-                      labels[i],
-                      style: Px.body(context, 12,
-                          weight: FontWeight.w600,
-                          color: i == index ? t.onAccent : t.muted),
-                    ),
-                  ],
+    Widget seg(int i) {
+      final sel = i == index;
+      return GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => onChanged(i),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: sel ? t.panel : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icons != null) ...[
+                Icon(icons![i], size: 15, color: sel ? t.text : t.muted),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  labels[i],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.body(context, 14,
+                      weight: sel ? FontWeight.w600 : FontWeight.w400,
+                      color: sel ? t.text : t.muted),
                 ),
               ),
-            ),
-        ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: t.well,
+        borderRadius: BorderRadius.circular(11),
+      ),
+      child: IntrinsicHeight(
+        child: Row(
+          mainAxisSize: expand ? MainAxisSize.max : MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (var i = 0; i < labels.length; i++)
+              expand ? Expanded(child: seg(i)) : seg(i),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Solid tonal pill button with contrasting text.
+class PxBlackButton extends StatelessWidget {
+  const PxBlackButton({super.key, required this.label, required this.onTap});
+  final String label;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    return Material(
+      color: t.pill,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          child: Center(
+            widthFactor: 1,
+            child: Text(label,
+                style: Px.body(context, 15,
+                    color: onTap == null
+                        ? t.pillText.withValues(alpha: 0.5)
+                        : t.pillText)),
+          ),
+        ),
       ),
     );
   }
@@ -402,20 +528,20 @@ class PxField extends StatelessWidget {
         hintText: hint,
         hintStyle: Px.body(context, 14, color: t.muted),
         filled: true,
-        fillColor: t.panel,
+        fillColor: t.well,
         contentPadding:
             const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: t.panelBorder),
+          borderSide: BorderSide.none,
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: t.panelBorder),
+          borderSide: BorderSide.none,
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide(color: t.accent),
+          borderSide: BorderSide.none,
         ),
       ),
     );

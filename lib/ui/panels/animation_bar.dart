@@ -51,22 +51,36 @@ class _AnimationBarState extends State<AnimationBar> {
   }
 
   // controller.composite only handles the active frame; thumbnails need any frame.
-  Raster _compositeFrame(Frame f) {
-    final out = Raster(c.doc.width, c.doc.height);
+  // Downsample each layer to thumbnail dimensions first so large canvases
+  // (e.g. 2048x2048) never composite millions of pixels on the UI thread.
+  Raster _compositeThumb(Frame f, int tw, int th) {
+    final out = Raster(tw, th);
     final layers = f.layers;
+    final downsampled = List<Raster?>.filled(layers.length, null);
+
+    Raster layerThumb(int idx) {
+      final cached = downsampled[idx];
+      if (cached != null) return cached;
+      final r = layers[idx].raster;
+      final scaled = (r.width == tw && r.height == th) ? r : r.resized(tw, th);
+      downsampled[idx] = scaled;
+      return scaled;
+    }
+
     for (var i = 0; i < layers.length; i++) {
       final l = layers[i];
       if (!l.visible) continue;
+      final src = layerThumb(i);
       if (l.clipped && i > 0) {
-        final below = layers[i - 1];
-        final tmp = below.raster.clone();
-        tmp.composite(l.raster, opacity: l.opacity, mode: l.blend);
+        final below = layerThumb(i - 1);
+        final tmp = below.clone();
+        tmp.composite(src, opacity: l.opacity, mode: l.blend);
         for (var p = 3; p < tmp.bytes.length; p += 4) {
-          tmp.bytes[p] = (tmp.bytes[p] * below.raster.bytes[p] / 255).round();
+          tmp.bytes[p] = (tmp.bytes[p] * below.bytes[p] / 255).round();
         }
         out.composite(tmp);
       } else {
-        out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+        out.composite(src, opacity: l.opacity, mode: l.blend);
       }
     }
     return out;
@@ -74,22 +88,22 @@ class _AnimationBarState extends State<AnimationBar> {
 
   _Thumb _thumbFor(int index) {
     final f = c.doc.frames[index];
-    var sum = 0;
-    for (final l in f.layers) {
-      sum += l.version;
-    }
-    // Layer count is folded in: a fresh layer starts at version 0, so the sum
-    // alone would not invalidate the cache when one is added.
-    final key = sum * 31 + f.layers.length;
+    // Include doc dimensions, layer versions, count, and visual properties so
+    // adding/editing/toggling layers invalidates the cached thumbnail.
+    final key = Object.hashAll([
+      c.doc.width,
+      c.doc.height,
+      for (final l in f.layers)
+        Object.hash(l.id, l.version, l.visible, l.opacity, l.blend, l.clipped),
+    ]);
     final cached = _thumbs[index];
     if (cached != null && cached.key == key) return cached;
     if (cached != null) _disposeLater([cached]);
-    final comp = _compositeFrame(f);
-    final scale = 64 / math.max(comp.width, comp.height);
-    final thumb = comp.resized(
-      math.max(1, (comp.width * scale).round()),
-      math.max(1, (comp.height * scale).round()),
-    );
+    final maxSide = math.max(1, math.max(c.doc.width, c.doc.height));
+    final scale = 64 / maxSide;
+    final tw = math.max(1, (c.doc.width * scale).round());
+    final th = math.max(1, (c.doc.height * scale).round());
+    final thumb = _compositeThumb(f, tw, th);
     final entry = _Thumb(key, thumb);
     _thumbs[index] = entry;
     thumb.toUiImage().then((image) {
@@ -145,72 +159,78 @@ class _AnimationBarState extends State<AnimationBar> {
         itemBuilder: (context, i) => _frameTile(context, i),
       ),
     );
-    final controls = Wrap(
-      spacing: 8,
-      runSpacing: 8,
-      crossAxisAlignment: WrapCrossAlignment.center,
-      children: [
-        GlassCircle(
-          icon: Icons.add,
-          size: 38,
-          iconSize: 18,
-          tooltip: tr(context, 'Add frame'),
-          onTap: c.addFrame,
-        ),
-        GlassCircle(
-          icon: Icons.content_copy,
-          size: 38,
-          iconSize: 16,
-          tooltip: tr(context, 'Duplicate'),
-          onTap: c.duplicateFrame,
-        ),
-        GlassCircle(
-          icon: Icons.delete_outline,
-          size: 38,
-          iconSize: 18,
-          tooltip: tr(context, 'Delete'),
-          onTap: c.deleteFrame,
-        ),
-        GlassCircle(
-          icon: c.playing ? Icons.stop : Icons.play_arrow,
-          size: 38,
-          iconSize: 18,
-          selected: c.playing,
-          tooltip: tr(context, c.playing ? 'Stop' : 'Play'),
-          onTap: c.togglePlayback,
-        ),
-        GlassCircle(
-          icon: Icons.layers_outlined,
-          size: 38,
-          iconSize: 18,
-          selected: c.onionSkin,
-          tooltip: tr(context, 'Onion skin'),
-          onTap: () {
-            c.onionSkin = !c.onionSkin;
-            c.notify();
-          },
-        ),
-        SizedBox(
-          width: 96,
-          child: PxSlider(
-            label: tr(context, 'FPS'),
-            value: c.fps,
-            min: 1,
-            max: 24,
-            onChanged: (v) {
-              c.fps = v.round().toDouble();
+    final controls = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          GlassCircle(
+            icon: Icons.add,
+            size: 38,
+            iconSize: 18,
+            tooltip: tr(context, 'Add frame'),
+            onTap: c.addFrame,
+          ),
+          const SizedBox(width: 8),
+          GlassCircle(
+            icon: Icons.content_copy,
+            size: 38,
+            iconSize: 16,
+            tooltip: tr(context, 'Duplicate'),
+            onTap: c.duplicateFrame,
+          ),
+          const SizedBox(width: 8),
+          GlassCircle(
+            icon: Icons.delete_outline,
+            size: 38,
+            iconSize: 18,
+            tooltip: tr(context, 'Delete'),
+            onTap: c.deleteFrame,
+          ),
+          const SizedBox(width: 8),
+          GlassCircle(
+            icon: c.playing ? Icons.stop : Icons.play_arrow,
+            size: 38,
+            iconSize: 18,
+            selected: c.playing,
+            tooltip: tr(context, c.playing ? 'Stop' : 'Play'),
+            onTap: c.togglePlayback,
+          ),
+          const SizedBox(width: 8),
+          GlassCircle(
+            icon: Icons.layers_outlined,
+            size: 38,
+            iconSize: 18,
+            selected: c.onionSkin,
+            tooltip: tr(context, 'Onion skin'),
+            onTap: () {
+              c.onionSkin = !c.onionSkin;
               c.notify();
             },
           ),
-        ),
-      ],
+          const SizedBox(width: 8),
+          SizedBox(
+            width: 124,
+            child: PxSlider(
+              label: tr(context, 'FPS'),
+              value: c.fps,
+              min: 1,
+              max: 24,
+              onChanged: (v) {
+                c.fps = v.round().toDouble();
+                c.notify();
+              },
+            ),
+          ),
+        ],
+      ),
     );
     return LayoutBuilder(
       builder: (context, constraints) {
         if (constraints.maxWidth < 620) {
           return Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [frames, const SizedBox(height: 10), controls],
           );
         }
@@ -218,7 +238,12 @@ class _AnimationBarState extends State<AnimationBar> {
           children: [
             Expanded(child: frames),
             const SizedBox(width: 14),
-            controls,
+            ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: math.max(120.0, constraints.maxWidth * 0.55),
+              ),
+              child: controls,
+            ),
           ],
         );
       },
@@ -241,17 +266,14 @@ class _AnimationBarState extends State<AnimationBar> {
             width: 78,
             padding: const EdgeInsets.all(3),
             decoration: BoxDecoration(
-              color: t.canvasBg,
+              color: active ? t.well : t.canvasBg,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: active ? t.accent : t.panelBorder,
-                width: active ? 2 : 1,
-              ),
               boxShadow: active
                   ? [
                       BoxShadow(
-                        color: t.glow.withValues(alpha: 0.35),
-                        blurRadius: 12,
+                        color: Colors.black.withValues(alpha: 0.12),
+                        blurRadius: 10,
+                        offset: const Offset(0, 2),
                       ),
                     ]
                   : null,
@@ -270,10 +292,14 @@ class _AnimationBarState extends State<AnimationBar> {
                       : null,
                 ),
                 const SizedBox(height: 2),
-                Text(
-                  '${i + 1}',
-                  style: Px.body(context, 9,
-                      color: active ? t.text : t.muted),
+                Flexible(
+                  child: Text(
+                    '${i + 1}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Px.body(context, 9,
+                        color: active ? t.text : t.muted),
+                  ),
                 ),
               ],
             ),

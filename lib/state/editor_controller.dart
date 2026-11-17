@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 
+import '../core/blend.dart';
 import '../core/raster.dart';
 import '../core/stroke.dart';
 import '../engine/brush.dart';
@@ -17,7 +18,7 @@ import '../engine/selection.dart';
 import '../engine/transform.dart';
 import 'persistence.dart';
 
-enum ToolType { brush, eraser, fill, picker, select, transform, move, shape, text, hand }
+enum ToolType { brush, smudge, eraser, fill, picker, select, transform, move, shape, text, hand }
 
 enum SelectShape { rect, ellipse, lasso, wand }
 
@@ -44,6 +45,10 @@ enum StabilizerMode { realtime, postCorrection }
 
 /// What the fill tool samples when it decides where the fill goes.
 enum FillReference { currentLayer, allLayers }
+
+/// GoodNotes-style structured paper background overlays rendered cleanly
+/// beneath artwork without modifying layer pixels.
+enum PaperTemplate { none, ruled, grid, dotted, cornell, isometric }
 
 /// Geometry a canvas needs to draw the active ruler guides. All values are in
 /// canvas (document) pixels.
@@ -117,6 +122,7 @@ class EditorController extends ChangeNotifier {
   FillReference fillReference = FillReference.currentLayer;
   int fillGapClose = 0;
   bool fillAntialias = true;
+  int fillExpansion = 0;
   ShapeKind shapeKind = ShapeKind.rect;
   bool shapeFill = false;
   double shapeWidth = 6;
@@ -127,7 +133,22 @@ class EditorController extends ChangeNotifier {
   Offset? _rulerCenter;
   Size? _rulerRadii;
   bool grid = false;
+  bool focusMode = false;
+  PaperTemplate paperTemplate = PaperTemplate.none;
+  bool paperWarmTint = false;
   bool mirror = false;
+  bool palmRejection = false;
+  Raster? referenceImage;
+  bool showBrushCursor = true;
+  bool rightHanded = false;
+  bool procreateMode = true;
+  bool quickShapeEnabled = true;
+  bool quickShapeSnapped = false;
+  String? quickShapeLabel;
+  bool snapEnabled = true;
+  bool snapGuideX = false;
+  bool snapGuideY = false;
+  final ValueNotifier<int> strokeNotifier = ValueNotifier<int>(0);
 
   double zoom = 1;
   Offset pan = Offset.zero;
@@ -142,6 +163,9 @@ class EditorController extends ChangeNotifier {
 
   Raster? selection;
   List<Offset> selectionBoundary = [];
+  Raster? _clipboard;
+  Offset _clipboardOffset = Offset.zero;
+  bool get hasClipboard => _clipboard != null;
 
   /// Colour sampled by an in-progress long-press eyedropper, or null.
   Color? quickPickColor;
@@ -183,6 +207,10 @@ class EditorController extends ChangeNotifier {
   final List<StrokePoint> _pts = [];
   final List<StrokePoint> _raw = [];
   late Stabilizer _stab;
+  StrokeDabStream? _dabStream;
+  int _streamSyncedCount = 0;
+  bool _hasTipDab = false;
+  List<StrokePoint>? _quickShapedPts;
   int _seed = 1;
   Offset? _moveLast;
   Offset? _downAt;
@@ -237,7 +265,23 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
-  // ---------- view ----------
+  // ---------- view & paper ----------
+  void toggleFocusMode() {
+    focusMode = !focusMode;
+    notify();
+  }
+
+  void setPaperTemplate(PaperTemplate t, {bool? warmTint}) {
+    paperTemplate = t;
+    if (warmTint != null) paperWarmTint = warmTint;
+    notify();
+  }
+
+  void resetRotation() {
+    rotation = 0;
+    notify();
+  }
+
   void fitView() {
     if (viewport.isEmpty) return;
     zoom = math.min(
@@ -282,11 +326,21 @@ class EditorController extends ChangeNotifier {
   }
 
   // ---------- strokes ----------
-  BrushDef get effectiveBrush => tool == ToolType.eraser
-      ? (brush.category == BrushCategory.eraser
+  BrushDef get effectiveBrush {
+    if (tool == ToolType.eraser) {
+      return brush.category == BrushCategory.eraser
           ? brush
-          : brushById('eraser_hard'))
-      : brush;
+          : brushById('eraser_hard');
+    }
+    if (tool == ToolType.smudge) {
+      return brush.copyWith(
+        id: '${brush.id}_smudge',
+        smudge: brush.smudge > 0 ? brush.smudge : 0.85,
+        erase: false,
+      );
+    }
+    return brush;
+  }
 
   /// Pressure used for a stroke point. With pressure off every point gets the
   /// same fixed value, so size and opacity do not follow the pen.
@@ -300,6 +354,7 @@ class EditorController extends ChangeNotifier {
     _downAt = canvas;
     switch (tool) {
       case ToolType.brush:
+      case ToolType.smudge:
       case ToolType.eraser:
         final layer = doc.activeLayer;
         if (layer.locked) {
@@ -308,15 +363,38 @@ class EditorController extends ChangeNotifier {
         }
         undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
         _strokeActive = true;
+        quickShapeSnapped = false;
+        quickShapeLabel = null;
+        _quickShapedPts = null;
         _stab = Stabilizer(stabilizer);
         _seed = DateTime.now().microsecondsSinceEpoch & 0xffff;
         _raw.clear();
         _pts.clear();
         final p0 = _strokePoint(canvas, pressure);
         _raw.add(p0);
-        _pts.add(stabilizerMode == StabilizerMode.realtime ? _stab.feed(p0) : p0);
+        final sm0 = stabilizerMode == StabilizerMode.realtime ? _stab.feed(p0) : p0;
+        _pts.add(sm0);
         liveBrush = effectiveBrush;
-        liveDabs = _genDabs();
+        _hasTipDab = false;
+        if (_canStreamLiveDabs) {
+          final fadeLen = math.max(4.0, brushSize * 4);
+          _dabStream = StrokeDabStream(
+            liveBrush!,
+            brushSize,
+            brushOpacity,
+            color.toARGB32(),
+            seed: _seed,
+            pressureGamma: pressureGamma,
+            fadeInPx: fadeIn ? fadeLen : 0,
+          )..addPoint(sm0);
+          _streamSyncedCount = _dabStream!.dabs.length;
+          liveDabs = List<Dab>.from(_dabStream!.dabs);
+        } else {
+          _dabStream = null;
+          _streamSyncedCount = 0;
+          liveDabs = _genDabs();
+        }
+        strokeNotifier.value++;
         notify();
       case ToolType.move:
         if (doc.activeLayer.locked) {
@@ -351,12 +429,45 @@ class EditorController extends ChangeNotifier {
     if (!_strokeActive) return;
     switch (tool) {
       case ToolType.brush:
+      case ToolType.smudge:
       case ToolType.eraser:
+        if (quickShapeSnapped) return;
         final p = _strokePoint(canvas, pressure);
         _raw.add(p);
-        _pts.add(stabilizerMode == StabilizerMode.realtime ? _stab.feed(p) : p);
-        liveDabs = _genDabs();
-        notify();
+        final smoothed = stabilizerMode == StabilizerMode.realtime ? _stab.feed(p) : p;
+        _pts.add(smoothed);
+        if (_dabStream != null) {
+          if (_hasTipDab && liveDabs.isNotEmpty) {
+            liveDabs.removeLast();
+            _hasTipDab = false;
+          }
+          _dabStream!.addPoint(smoothed);
+          final streamDabs = _dabStream!.dabs;
+          if (fadeIn &&
+              _streamSyncedCount <= 1 &&
+              streamDabs.length > 1 &&
+              liveDabs.isNotEmpty) {
+            liveDabs[0] = streamDabs[0];
+          }
+          if (_streamSyncedCount < streamDabs.length) {
+            liveDabs.addAll(streamDabs.sublist(_streamSyncedCount));
+            _streamSyncedCount = streamDabs.length;
+          }
+          if (streamDabs.isNotEmpty) {
+            final lastDab = streamDabs.last;
+            if ((smoothed.x - lastDab.x).abs() +
+                    (smoothed.y - lastDab.y).abs() >
+                0.01) {
+              liveDabs.add(_dabStream!.previewTip(smoothed));
+              _hasTipDab = true;
+            }
+          }
+        } else {
+          liveDabs = _genDabs();
+        }
+        strokeNotifier.value++;
+        // NOTE: We only notify strokeNotifier during active moves to prevent
+        // rebuilding the entire UI chrome at 120Hz.
       case ToolType.move:
         if (_moveLast != null) {
           final d = canvas - _moveLast!;
@@ -389,16 +500,24 @@ class EditorController extends ChangeNotifier {
     _strokeActive = false;
     switch (tool) {
       case ToolType.brush:
+      case ToolType.smudge:
       case ToolType.eraser:
         final layer = doc.activeLayer;
         // Commit regenerates the dabs so post-correction and fade-out apply.
-        final dabs = _genDabs(commit: true);
+        final dabs = _quickShapedPts != null ? liveDabs : _genDabs(commit: true);
         stampDabs(layer.raster, dabs, liveBrush!,
             mask: selection, alphaLock: layer.alphaLock);
         layer.bump();
         _raw.clear();
+        _dabStream = null;
+        _streamSyncedCount = 0;
+        _hasTipDab = false;
+        _quickShapedPts = null;
+        quickShapeSnapped = false;
+        quickShapeLabel = null;
         liveDabs = [];
         liveBrush = null;
+        strokeNotifier.value++;
         _afterCommit();
       case ToolType.move:
         _moveLast = null;
@@ -421,13 +540,178 @@ class EditorController extends ChangeNotifier {
     _strokeActive = false;
     _pts.clear();
     _raw.clear();
+    _dabStream = null;
+    _streamSyncedCount = 0;
+    _hasTipDab = false;
+    _quickShapedPts = null;
+    quickShapeSnapped = false;
+    quickShapeLabel = null;
     liveDabs = [];
     liveBrush = null;
     liveShape = null;
     liveSelect = null;
     liveLasso = [];
     _moveLast = null;
+    strokeNotifier.value++;
     notify();
+  }
+
+  bool get _canStreamLiveDabs => ruler == RulerKind.none;
+
+  /// Attempts to snap the active freehand brush/eraser stroke into a crisp
+  /// QuickShape (Line, Circle, Ellipse, or Rectangle) when held steady.
+  bool trySnapQuickShape() {
+    if (!_strokeActive || !quickShapeEnabled || quickShapeSnapped) return false;
+    if (tool != ToolType.brush && tool != ToolType.eraser) return false;
+    final pts = _pts;
+    if (pts.length < 4) return false;
+
+    final avgP = pts.fold<double>(0, (s, p) => s + p.pressure) / pts.length;
+    final pStart = pts.first.offset;
+    final pEnd = pts.last.offset;
+
+    var minX = double.infinity, minY = double.infinity;
+    var maxX = double.negativeInfinity, maxY = double.negativeInfinity;
+    for (final p in pts) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    final bw = maxX - minX;
+    final bh = maxY - minY;
+    final diag = math.sqrt(bw * bw + bh * bh);
+    if (diag < 24) return false;
+
+    final chord = pEnd - pStart;
+    final chordLen = chord.distance;
+    List<StrokePoint>? snapped;
+    String? label;
+
+    // 1. Closed shape check (circle / ellipse / rectangle) when ends meet.
+    final closeThresh = math.max(24.0, diag * 0.24);
+    if (chordLen <= closeThresh && bw >= 16 && bh >= 16) {
+      final cx = (minX + maxX) / 2;
+      final cy = (minY + maxY) / 2;
+      final rx = bw / 2;
+      final ry = bh / 2;
+
+      var ellipseErr = 0.0;
+      var rectErr = 0.0;
+      for (final p in pts) {
+        final nx = (p.x - cx) / rx;
+        final ny = (p.y - cy) / ry;
+        final radial = math.sqrt(nx * nx + ny * ny);
+        ellipseErr += (radial - 1.0).abs();
+
+        final dxEdge = math.min((p.x - minX).abs(), (maxX - p.x).abs()) / rx;
+        final dyEdge = math.min((p.y - minY).abs(), (maxY - p.y).abs()) / ry;
+        rectErr += math.min(dxEdge, dyEdge);
+      }
+      ellipseErr /= pts.length;
+      rectErr /= pts.length;
+
+      if (rectErr < ellipseErr && rectErr < 0.20) {
+        label = 'Rectangle';
+        snapped = _sampleRectPoints(Rect.fromLTRB(minX, minY, maxX, maxY), avgP);
+      } else if (ellipseErr < 0.28) {
+        final aspect = rx / ry;
+        final isCircle = snapEnabled && aspect >= 0.78 && aspect <= 1.28;
+        final urx = isCircle ? (rx + ry) / 2 : rx;
+        final ury = isCircle ? urx : ry;
+        label = isCircle ? 'Circle' : 'Ellipse';
+        snapped = _sampleEllipsePoints(Offset(cx, cy), urx, ury, avgP);
+      }
+    }
+
+    // 2. Straight line check if not snapped to a closed shape.
+    if (snapped == null && chordLen >= 24) {
+      final ux = chord.dx / chordLen;
+      final uy = chord.dy / chordLen;
+      var maxDev = 0.0;
+      for (final p in pts) {
+        final dx = p.x - pStart.dx;
+        final dy = p.y - pStart.dy;
+        final cross = (dx * uy - dy * ux).abs();
+        if (cross > maxDev) maxDev = cross;
+      }
+      if (maxDev <= math.max(10.0, chordLen * 0.08)) {
+        var endPt = pEnd;
+        if (snapEnabled) {
+          final rawAngle = math.atan2(chord.dy, chord.dx);
+          const step = math.pi / 12; // 15 deg
+          final nearest = (rawAngle / step).round() * step;
+          if ((rawAngle - nearest).abs() <= (4.0 * math.pi / 180.0)) {
+            endPt = Offset(
+              pStart.dx + math.cos(nearest) * chordLen,
+              pStart.dy + math.sin(nearest) * chordLen,
+            );
+          }
+        }
+        label = 'Line';
+        snapped = _sampleLinePoints(pStart, endPt, avgP);
+      }
+    }
+
+    if (snapped == null) return false;
+    _quickShapedPts = snapped;
+    quickShapeSnapped = true;
+    quickShapeLabel = label;
+    final fadeLen = math.max(4.0, brushSize * 4);
+    final guided = _rulerPoints(snapped);
+    final rawDabs = generateDabs(
+      guided,
+      liveBrush ?? effectiveBrush,
+      brushSize,
+      brushOpacity,
+      color.toARGB32(),
+      seed: _seed,
+      pressureGamma: pressureGamma,
+      fadeInPx: fadeIn ? fadeLen : 0,
+      fadeOutPx: fadeOut ? fadeLen : 0,
+    );
+    liveDabs = _rulerDabs(rawDabs);
+    strokeNotifier.value++;
+    notify();
+    return true;
+  }
+
+  List<StrokePoint> _sampleLinePoints(Offset a, Offset b, double p) {
+    final dist = (b - a).distance;
+    final steps = math.max(2, (dist / 4).ceil());
+    return [
+      for (var i = 0; i <= steps; i++)
+        StrokePoint(
+          a.dx + (b.dx - a.dx) * (i / steps),
+          a.dy + (b.dy - a.dy) * (i / steps),
+          p,
+        ),
+    ];
+  }
+
+  List<StrokePoint> _sampleEllipsePoints(
+      Offset c, double rx, double ry, double p) {
+    final perim = 2 * math.pi * math.max(rx, ry);
+    final steps = math.max(24, (perim / 4).ceil());
+    return [
+      for (var i = 0; i <= steps; i++)
+        StrokePoint(
+          c.dx + rx * math.cos(2 * math.pi * i / steps),
+          c.dy + ry * math.sin(2 * math.pi * i / steps),
+          p,
+        ),
+    ];
+  }
+
+  List<StrokePoint> _sampleRectPoints(Rect r, double p) {
+    final corners = [r.topLeft, r.topRight, r.bottomRight, r.bottomLeft, r.topLeft];
+    final out = <StrokePoint>[];
+    for (var k = 0; k < 4; k++) {
+      final seg = _sampleLinePoints(corners[k], corners[k + 1], p);
+      if (k > 0) seg.removeAt(0);
+      out.addAll(seg);
+    }
+    return out;
   }
 
   /// Builds the dabs for the current stroke. [commit] is true when the stroke
@@ -528,6 +812,8 @@ class EditorController extends ChangeNotifier {
     layer.bump();
   }
 
+  Future<void> fillAt(Offset at) => _doFill(at);
+
   Future<void> _doFill(Offset at) async {
     final layer = doc.activeLayer;
     if (layer.locked) {
@@ -549,7 +835,8 @@ class EditorController extends ChangeNotifier {
         fillContiguous,
         reference: allLayers ? composite().bytes : null,
         gapClose: fillGapClose,
-        antialias: fillAntialias);
+        antialias: fillAntialias,
+        expansion: fillExpansion.clamp(-10, 10));
     final mask = await compute(fillMask, job);
     if (mask.isEmpty) return;
     final sel = selection;
@@ -698,15 +985,82 @@ class EditorController extends ChangeNotifier {
     final layer = doc.activeLayer;
     if (selection == null || layer.locked) return;
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
-    for (var i = 3; i < layer.raster.bytes.length; i += 4) {
-      final m = selection!.bytes[i];
-      if (m > 0) {
-        layer.raster.bytes[i] =
-            (layer.raster.bytes[i] * (255 - m) / 255).round();
-      }
+    clearMasked(layer.raster, selection!);
+    layer.bump();
+    _afterCommit();
+  }
+
+  /// Copies the selected pixels (or active layer if no selection) to the clipboard.
+  bool copySelection() {
+    final layer = doc.activeLayer;
+    if (selection != null) {
+      final b = maskBounds(selection!);
+      if (b.isEmpty) return false;
+      _clipboard = extractMaskedBounds(layer.raster, selection!, b);
+      _clipboardOffset = b.topLeft;
+    } else {
+      _clipboard = layer.raster.clone();
+      _clipboardOffset = Offset.zero;
+    }
+    notify();
+    return true;
+  }
+
+  /// Copies the selection (or active layer) to clipboard and clears the source.
+  bool cutSelection() {
+    final layer = doc.activeLayer;
+    if (layer.locked) {
+      toast('Layer is locked');
+      return false;
+    }
+    if (!copySelection()) return false;
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    if (selection != null) {
+      clearMasked(layer.raster, selection!);
+    } else {
+      layer.raster.clear();
     }
     layer.bump();
     _afterCommit();
+    return true;
+  }
+
+  /// Pastes clipboard contents onto a new layer above the active layer.
+  bool pasteClipboard({bool enterTransform = false}) {
+    final clip = _clipboard;
+    if (clip == null) return false;
+    undo.push(UndoStack.capture(doc));
+    final canvasRaster = Raster(doc.width, doc.height);
+    canvasRaster.composite(
+      clip,
+      dx: _clipboardOffset.dx.round(),
+      dy: _clipboardOffset.dy.round(),
+    );
+    final f = doc.frame;
+    f.layers.insert(
+      f.activeIndex + 1,
+      PaintLayer(
+        id: 'paste${DateTime.now().microsecondsSinceEpoch}',
+        name: 'Pasted',
+        raster: canvasRaster,
+      ),
+    );
+    f.activeIndex++;
+    if (enterTransform) {
+      selection = null;
+      selectionBoundary = [];
+      _afterCommit();
+      beginTransform();
+    } else {
+      _afterCommit();
+    }
+    return true;
+  }
+
+  /// Duplicates the current selection (or active layer) onto a new layer.
+  bool duplicateSelection({bool enterTransform = false}) {
+    if (!copySelection()) return false;
+    return pasteClipboard(enterTransform: enterTransform);
   }
 
   // ---------- transform ----------
@@ -717,19 +1071,15 @@ class EditorController extends ChangeNotifier {
       return;
     }
     if (selection != null) {
-      _transformBounds = maskBounds(selection!);
-      final b = _transformBounds;
-      final src = Raster(b.width.toInt(), b.height.toInt());
-      for (var y = 0; y < src.height; y++) {
-        for (var x = 0; x < src.width; x++) {
-          final si = layer.raster.idx(x + b.left.toInt(), y + b.top.toInt());
-          final di = src.idx(x, y);
-          for (var c = 0; c < 4; c++) {
-            src.bytes[di + c] = layer.raster.bytes[si + c];
-          }
-        }
+      final b = maskBounds(selection!);
+      if (b.isEmpty) {
+        _transformBounds =
+            Rect.fromLTWH(0, 0, doc.width.toDouble(), doc.height.toDouble());
+        _transformSource = layer.raster.clone();
+      } else {
+        _transformBounds = b;
+        _transformSource = extractMaskedBounds(layer.raster, selection!, b);
       }
-      _transformSource = src;
     } else {
       _transformBounds =
           Rect.fromLTWH(0, 0, doc.width.toDouble(), doc.height.toDouble());
@@ -737,11 +1087,97 @@ class EditorController extends ChangeNotifier {
     }
     transforming = true;
     transform = const Affine.identity();
+    snapGuideX = false;
+    snapGuideY = false;
     notify();
   }
 
+  static Offset _mapPoint(Affine m, Offset p) =>
+      Offset(m.a * p.dx + m.b * p.dy + m.tx, m.c * p.dx + m.d * p.dy + m.ty);
+
   void setTransform(Affine a) {
-    transform = a;
+    setTransformWithSnap(a, allowSnap: false);
+  }
+
+  void setTransformWithSnap(Affine a, {bool allowSnap = true}) {
+    snapGuideX = false;
+    snapGuideY = false;
+    var next = a;
+    if (allowSnap && snapEnabled) {
+      final tc = _mapPoint(next, _transformBounds.center);
+      final targetX = doc.width / 2;
+      final targetY = doc.height / 2;
+      final thresh = (10.0 / zoom.clamp(0.25, 4.0)).clamp(5.0, 18.0);
+      var dx = 0.0;
+      var dy = 0.0;
+      if ((tc.dx - targetX).abs() <= thresh) {
+        dx = targetX - tc.dx;
+        snapGuideX = true;
+      }
+      if ((tc.dy - targetY).abs() <= thresh) {
+        dy = targetY - tc.dy;
+        snapGuideY = true;
+      }
+      if (dx != 0 || dy != 0) {
+        next = next.translate(dx, dy);
+      }
+    }
+    transform = next;
+    notify();
+  }
+
+  void transformFlipH() {
+    if (!transforming) return;
+    final c = _mapPoint(transform, _transformBounds.center);
+    transform = transform.scale(-1, 1, c.dx, c.dy);
+    notify();
+  }
+
+  void transformFlipV() {
+    if (!transforming) return;
+    final c = _mapPoint(transform, _transformBounds.center);
+    transform = transform.scale(1, -1, c.dx, c.dy);
+    notify();
+  }
+
+  void transformRotate90({bool cw = true}) {
+    if (!transforming) return;
+    final c = _mapPoint(transform, _transformBounds.center);
+    transform = transform.rotate(cw ? 90 : -90, c.dx, c.dy);
+    notify();
+  }
+
+  void transformCenter() {
+    if (!transforming) return;
+    final c = _mapPoint(transform, _transformBounds.center);
+    final dx = doc.width / 2 - c.dx;
+    final dy = doc.height / 2 - c.dy;
+    transform = transform.translate(dx, dy);
+    snapGuideX = true;
+    snapGuideY = true;
+    notify();
+  }
+
+  void transformFitToCanvas() {
+    if (!transforming || _transformBounds.isEmpty) return;
+    final scale = math.min(
+      doc.width / _transformBounds.width,
+      doc.height / _transformBounds.height,
+    );
+    final bc = _transformBounds.center;
+    transform = const Affine.identity()
+        .translate(doc.width / 2 - bc.dx, doc.height / 2 - bc.dy)
+        .scale(scale, scale, doc.width / 2, doc.height / 2);
+    snapGuideX = true;
+    snapGuideY = true;
+    notify();
+  }
+
+  void transformNudge(double dx, double dy) {
+    if (!transforming) return;
+    transform = transform.translate(dx, dy);
+    snapGuideX = false;
+    snapGuideY = false;
     notify();
   }
 
@@ -749,28 +1185,29 @@ class EditorController extends ChangeNotifier {
     if (!transforming || _transformSource == null) return;
     final layer = doc.activeLayer;
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
-    final moved = transform.apply(_transformSource!);
     if (selection != null) {
       final b = _transformBounds;
-      for (var y = 0; y < b.height.toInt(); y++) {
-        for (var x = 0; x < b.width.toInt(); x++) {
-          final i = layer.raster.idx(x + b.left.toInt(), y + b.top.toInt());
-          layer.raster.bytes[i + 3] = 0;
-        }
-      }
-      layer.raster.composite(moved, dx: b.left.toInt(), dy: b.top.toInt());
+      final moved = transform.applyAt(
+          _transformSource!, doc.width, doc.height, b.left, b.top);
+      clearMasked(layer.raster, selection!);
+      layer.raster.composite(moved);
     } else {
+      final moved = transform.apply(_transformSource!);
       layer.raster.bytes.setAll(0, moved.bytes);
     }
     layer.bump();
     transforming = false;
     _transformSource = null;
+    snapGuideX = false;
+    snapGuideY = false;
     _afterCommit();
   }
 
   void cancelTransform() {
     transforming = false;
     _transformSource = null;
+    snapGuideX = false;
+    snapGuideY = false;
     notify();
   }
 
@@ -826,8 +1263,15 @@ class EditorController extends ChangeNotifier {
     _afterCommit();
   }
 
-  Future<void> commitText(String text, double fontSize, String fontFamily,
-      Offset at, {bool bold = false}) async {
+  Future<void> commitText(
+    String text,
+    double fontSize,
+    String fontFamily,
+    Offset at, {
+    bool bold = false,
+    bool italic = false,
+    Color? stickyColor,
+  }) async {
     if (text.isEmpty) return;
     final layer = doc.activeLayer;
     if (layer.locked) return;
@@ -840,13 +1284,42 @@ class EditorController extends ChangeNotifier {
           fontSize: fontSize,
           fontFamily: fontFamily,
           fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
+          fontStyle: italic ? FontStyle.italic : FontStyle.normal,
         ),
       ),
       textDirection: TextDirection.ltr,
     )..layout();
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
-    tp.paint(canvas, at);
+    if (stickyColor != null) {
+      final padH = math.max(14.0, fontSize * 0.36);
+      final padV = math.max(10.0, fontSize * 0.28);
+      final radius = Radius.circular(math.max(12.0, fontSize * 0.24));
+      final cardRect = Rect.fromLTWH(
+        at.dx,
+        at.dy,
+        tp.size.width + padH * 2,
+        tp.size.height + padV * 2,
+      );
+      final cardRRect = RRect.fromRectAndRadius(cardRect, radius);
+      canvas.drawRRect(
+        cardRRect.shift(const Offset(0, 3)),
+        Paint()
+          ..color = const Color(0x22000000)
+          ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 6),
+      );
+      canvas.drawRRect(cardRRect, Paint()..color = stickyColor);
+      canvas.drawRRect(
+        cardRRect,
+        Paint()
+          ..color = const Color(0x1F000000)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.5,
+      );
+      tp.paint(canvas, Offset(at.dx + padH, at.dy + padV));
+    } else {
+      tp.paint(canvas, at);
+    }
     final image = await recorder.endRecording().toImage(doc.width, doc.height);
     final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
     image.dispose();
@@ -1026,6 +1499,32 @@ class EditorController extends ChangeNotifier {
     _afterCommit();
   }
 
+  /// Mirrors the active layer's pixels horizontally. Undoable; locked layers are skipped.
+  void flipLayerHorizontal() => flipLayer(horizontal: true);
+
+  /// Mirrors the active layer's pixels. Undoable; locked layers are skipped.
+  void flipLayer({bool horizontal = true}) {
+    final layer = doc.activeLayer;
+    if (layer.locked) {
+      toast('Layer is locked');
+      return;
+    }
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    layer.raster.flip(horizontal: horizontal, vertical: !horizontal);
+    layer.bump();
+    _afterCommit();
+  }
+
+  /// Mirrors every layer of the current frame (canvas flip). Undoable.
+  void flipCanvas({bool horizontal = true}) {
+    undo.push(UndoStack.capture(doc));
+    for (final l in doc.layers) {
+      l.raster.flip(horizontal: horizontal, vertical: !horizontal);
+      l.bump();
+    }
+    _afterCommit();
+  }
+
   void renameLayer(String name) {
     doc.activeLayer.name = name;
     _markDirty();
@@ -1145,12 +1644,23 @@ class EditorController extends ChangeNotifier {
     _saveTimer = Timer(const Duration(seconds: 2), saveNow);
   }
 
+  List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>
+      _layerTuples() => [
+        for (final l in doc.frame.layers)
+          (
+            raster: l.raster,
+            opacity: l.opacity,
+            mode: l.blend,
+            visible: l.visible,
+            clipped: l.clipped,
+          ),
+      ];
+
   void _captureTimelapse() {
     if (!timelapseEnabled) return;
-    final comp = composite(white: true);
-    final w = 480;
+    const w = 480;
     final h = (doc.height * w / doc.width).round().clamp(1, 4096);
-    timelapseFrames.add(comp.resized(w, h));
+    timelapseFrames.add(compositeScaled(_layerTuples(), w, h, white: true));
     if (timelapseFrames.length > 900) timelapseFrames.removeAt(0);
   }
 
@@ -1169,9 +1679,9 @@ class EditorController extends ChangeNotifier {
     // after this point sets the flag again and gets saved next time.
     _dirty = false;
     try {
-      final comp = composite(white: true);
-      final thumb = comp.resized(
-          256, (doc.height * 256 / doc.width).round().clamp(1, 256));
+      final tw = math.min(256, doc.width);
+      final th = (doc.height * tw / doc.width).round().clamp(1, 256);
+      final thumb = compositeScaled(_layerTuples(), tw, th, white: true);
       await store.save(doc, projectId, thumbnail: thumb);
     } catch (_) {
       _dirty = true;
@@ -1227,16 +1737,27 @@ class EditorController extends ChangeNotifier {
 
   void importRasterAsLayer(Raster r, String name) {
     undo.push(UndoStack.capture(doc));
-    final scaled = r.width == doc.width && r.height == doc.height
+    // Maintain aspect ratio proportionally; never stretch or distort
+    final scale = math.min(doc.width / r.width, doc.height / r.height);
+    final useScale = scale < 1.0 ? scale : 1.0;
+    final targetW = math.max(1, (r.width * useScale).round());
+    final targetH = math.max(1, (r.height * useScale).round());
+    final fitted = (targetW == r.width && targetH == r.height)
         ? r
-        : r.resized(doc.width, doc.height);
+        : r.resized(targetW, targetH);
+
+    final canvasRaster = Raster(doc.width, doc.height);
+    final dx = ((doc.width - targetW) / 2).round();
+    final dy = ((doc.height - targetH) / 2).round();
+    canvasRaster.composite(fitted, dx: dx, dy: dy);
+
     final f = doc.frame;
     f.layers.insert(
         f.activeIndex + 1,
         PaintLayer(
             id: 'imp${DateTime.now().microsecondsSinceEpoch}',
             name: name,
-            raster: scaled));
+            raster: canvasRaster));
     f.activeIndex++;
     _afterCommit();
   }
@@ -1248,6 +1769,7 @@ class EditorController extends ChangeNotifier {
     _saveTimer?.cancel();
     // Flush unsaved work instead of dropping it with the timer.
     if (_dirty) unawaited(saveNow());
+    strokeNotifier.dispose();
     super.dispose();
   }
 }

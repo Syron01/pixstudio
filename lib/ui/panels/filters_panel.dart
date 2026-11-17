@@ -1,19 +1,61 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/colorx.dart';
+import '../../core/raster.dart';
 import '../../engine/filters.dart';
 import '../../state/editor_controller.dart';
 import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
+import 'ibis_window.dart';
 
-class FiltersPanel extends StatefulWidget {
-  const FiltersPanel({super.key, required this.c});
+/// Height of the FX dock: header + category tabs + previews/params.
+const double kFxDockHeight = 272;
+const int _thumbSize = 76;
+
+Raster _makeFilterSample(int size) {
+  final r = Raster(size, size);
+  final half = size / 2.0;
+  for (var y = 0; y < size; y++) {
+    final ty = y / size;
+    for (var x = 0; x < size; x++) {
+      final tx = x / size;
+      final bgR = (50 + 170 * tx).round().clamp(0, 255);
+      final bgG = (80 + 120 * ty).round().clamp(0, 255);
+      final bgB = (220 - 130 * tx).round().clamp(0, 255);
+
+      final dx = x - half;
+      final dy = y - half;
+      final dist = (dx * dx + dy * dy);
+      final discR2 = (size * 0.32) * (size * 0.32);
+      final isDisc = dist < discR2;
+      final isSlash = (x - y).abs() < (size * 0.08) && dist < (size * 0.45) * (size * 0.45);
+
+      final pr = isSlash ? 255 : (isDisc ? 250 : bgR);
+      final pg = isSlash ? 255 : (isDisc ? 200 : bgG);
+      final pb = isSlash ? 255 : (isDisc ? 60 : bgB);
+
+      r.setPixel(x, y, pr, pg, pb, 255);
+    }
+  }
+  return r;
+}
+
+/// Runs every preview job in one isolate hop so opening FX never janks.
+List<Uint8List> _runBatch(List<FilterJob> jobs) =>
+    [for (final j in jobs) runFilter(j)];
+
+class FxDock extends StatefulWidget {
+  const FxDock({super.key, required this.c, required this.onClose});
 
   final EditorController c;
+  final VoidCallback onClose;
 
   @override
-  State<FiltersPanel> createState() => _FiltersPanelState();
+  State<FxDock> createState() => _FxDockState();
 }
 
 class _Param {
@@ -128,7 +170,7 @@ const Map<String, String> _labels = {
   'crosshatch': 'Crosshatch', 'dither': 'Dither',
 };
 
-const Set<String> _instant = {'invert', 'grayscale', 'sepia'};
+const Set<String> _instant = {'invert', 'grayscale', 'sepia', 'auto_levels'};
 
 const Map<String, List<_Param>> _schema = {
   'brightness': [_Param('value', 'Value', -1, 1, 0)],
@@ -142,8 +184,8 @@ const Map<String, List<_Param>> _schema = {
     _Param('b', 'Blue', -0.5, 0.5, 0),
   ],
   'levels': [
-    _Param('black', 'Black', 0, 128, 0, integer: true),
-    _Param('white', 'White', 128, 255, 255, integer: true),
+    _Param('black', 'Black', 0, 127, 0, integer: true),
+    _Param('white', 'White', 129, 255, 255, integer: true),
     _Param('gamma', 'Gamma', 0.2, 3, 1),
   ],
   'gradient_map': [],
@@ -194,9 +236,131 @@ const Map<String, List<_Param>> _schema = {
   'dither': [_Param('levels', 'Levels', 2, 8, 2, integer: true)],
 };
 
-class _FiltersPanelState extends State<FiltersPanel> {
+class _FxDockState extends State<FxDock> {
   String? _selected;
+  int _cat = 0;
   final Map<String, Map<String, double>> _params = {};
+  final Map<int, List<ui.Image>> _catCache = {};
+
+  List<ui.Image> _previews = [];
+  bool _loading = true;
+  int _genId = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _genPreviews();
+  }
+
+  @override
+  void dispose() {
+    final disposed = <ui.Image>{};
+    for (final list in _catCache.values) {
+      for (final img in list) {
+        if (disposed.add(img)) img.dispose();
+      }
+    }
+    _catCache.clear();
+    for (final img in _previews) {
+      if (disposed.add(img)) img.dispose();
+    }
+    super.dispose();
+  }
+
+  /// Default parameters, with a stronger value for the zero-default color
+  /// adjustments so their preview thumbnails actually show an effect.
+  Map<String, double> _defaultParams(String name) {
+    final m = <String, double>{};
+    for (final p in _schema[name] ?? const <_Param>[]) {
+      m[p.key] = p.def;
+    }
+    if (name == 'gradient_map') {
+      m['color1'] = 0xFF2B1B3D.toDouble();
+      m['color2'] = 0xFFF6C9D4.toDouble();
+    }
+    switch (name) {
+      case 'brightness':
+        m['value'] = 0.25;
+      case 'contrast':
+        m['value'] = 0.35;
+      case 'saturation':
+        m['value'] = 0.5;
+      case 'hue':
+        m['value'] = 90;
+      case 'temperature':
+        m['value'] = 0.5;
+    }
+    return m;
+  }
+
+  Future<void> _genPreviews() async {
+    final cat = _cat;
+    final cached = _catCache[cat];
+    if (cached != null) {
+      setState(() {
+        _previews = cached;
+        _loading = false;
+      });
+      return;
+    }
+    final id = ++_genId;
+    setState(() {
+      _previews = [];
+      _loading = true;
+    });
+    Raster small = widget.c.composite(white: true).resized(_thumbSize, _thumbSize);
+    int nonWhite = 0;
+    for (var i = 0; i < small.bytes.length; i += 4) {
+      final r = small.bytes[i];
+      final g = small.bytes[i + 1];
+      final b = small.bytes[i + 2];
+      if ((r - 255).abs() > 20 || (g - 255).abs() > 20 || (b - 255).abs() > 20) {
+        nonWhite++;
+      }
+    }
+    if (nonWhite < (_thumbSize * _thumbSize * 0.05)) {
+      small = _makeFilterSample(_thumbSize);
+    }
+    final names = _groups[cat].$2;
+    final jobs = [
+      for (final n in names)
+        FilterJob(Uint8List.fromList(small.bytes), small.width, small.height, n,
+            _defaultParams(n)),
+    ];
+    try {
+      final results = await compute(_runBatch, jobs);
+      if (!mounted) return;
+      final imgs = <ui.Image>[];
+      for (final r in results) {
+        imgs.add(await Raster.fromBytes(small.width, small.height, r).toUiImage());
+      }
+      if (!mounted) {
+        for (final img in imgs) {
+          img.dispose();
+        }
+        return;
+      }
+      _catCache[cat] = imgs;
+      if (id != _genId) return;
+      setState(() {
+        _previews = imgs;
+        _loading = false;
+      });
+    } catch (_) {
+      // Previews are a nicety; if the isolate hop fails the dock still lists
+      // every filter and applies them on tap.
+      if (mounted && id == _genId) setState(() => _loading = false);
+    }
+  }
+
+  void _pickCat(int i) {
+    if (i == _cat) return;
+    setState(() {
+      _cat = i;
+      _selected = null;
+    });
+    _genPreviews();
+  }
 
   Map<String, double> _paramsFor(String name) =>
       _params.putIfAbsent(name, () {
@@ -219,6 +383,10 @@ class _FiltersPanelState extends State<FiltersPanel> {
     setState(() => _selected = _selected == name ? null : name);
   }
 
+  void _resetParams(String name) {
+    setState(() => _params.remove(name));
+  }
+
   void _cancel() {
     final name = _selected;
     if (name != null) _params.remove(name); // back to the defaults
@@ -235,116 +403,298 @@ class _FiltersPanelState extends State<FiltersPanel> {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    final desktop = MediaQuery.sizeOf(context).width >= 900;
-    final panel = GlassPanel(
-      radius: Px.radiusCard,
-      child: SingleChildScrollView(
+    return Material(
+      type: MaterialType.transparency,
+      child: Container(
+        height: kFxDockHeight,
+        decoration: BoxDecoration(
+          color: t.panel,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
+          border: Border(top: BorderSide(color: t.panelBorder)),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x44000000), blurRadius: 12, offset: Offset(0, -3)),
+          ],
+        ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(tr(context, 'Filters'),
-                style: Px.display(context, 16, weight: FontWeight.w500)),
-            const SizedBox(height: 12),
-            AnimatedSize(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              alignment: Alignment.topCenter,
+            _header(t),
+            _tabs(t),
+            Expanded(
               child: _selected == null
-                  ? const SizedBox.shrink()
-                  : _settings(context, t, _selected!),
-            ),
-            for (final (group, names) in _groups) ...[
-              const SizedBox(height: 14),
-              Text(tr(context, group),
-                  style: Px.body(context, 11,
-                      weight: FontWeight.w600, color: t.muted)),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final name in names)
-                    Tooltip(
-                      message: tr(context, _labels[name]!),
-                      child: PxPill(
-                        label: tr(context, _labels[name]!),
-                        small: true,
-                        selected: _selected == name,
-                        onTap: () => _tap(name),
-                      ),
+                  ? _previewsRow(t)
+                  : SingleChildScrollView(
+                      physics: const BouncingScrollPhysics(),
+                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
+                      child: _settings(context, t, _selected!),
                     ),
-                ],
-              ),
-            ],
+            ),
           ],
         ),
       ),
     );
-    return desktop ? SizedBox(width: 300, child: panel) : panel;
+  }
+
+  Widget _header(PxTokens t) {
+    final name = _selected;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 4, 0),
+      child: SizedBox(
+        height: 44,
+        child: Row(
+          children: [
+            if (name != null)
+              IconButton(
+                tooltip: tr(context, 'Back'),
+                icon: Icon(Icons.arrow_back_rounded, color: t.text),
+                onPressed: () => setState(() => _selected = null),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.only(left: 8, right: 4),
+                child: Icon(Icons.auto_awesome_rounded, color: t.accent, size: 22),
+              ),
+            const SizedBox(width: 4),
+            Expanded(
+              child: Text(
+                name == null ? tr(context, 'Filters') : tr(context, _labels[name]!),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Px.body(context, 17, weight: FontWeight.w700, color: t.text),
+              ),
+            ),
+            IconButton(
+              tooltip: tr(context, 'Close'),
+              icon: Icon(Icons.close, color: t.text),
+              onPressed: widget.onClose,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _tabs(PxTokens t) {
+    return SizedBox(
+      height: 40,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        physics: const BouncingScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        children: [
+          for (var i = 0; i < _groups.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _catChip(t, i),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _catChip(PxTokens t, int i) {
+    final sel = i == _cat;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _pickCat(i),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 40),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(
+          color: sel ? t.accent : t.well,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          tr(context, _groups[i].$1),
+          style: Px.body(context, 13,
+              weight: FontWeight.w600, color: sel ? t.onAccent : t.text),
+        ),
+      ),
+    );
+  }
+
+  Widget _previewsRow(PxTokens t) {
+    if (_loading) {
+      return Center(
+        child: SizedBox(
+          width: 26,
+          height: 26,
+          child: CircularProgressIndicator(strokeWidth: 2.4, color: t.accent),
+        ),
+      );
+    }
+    final names = _groups[_cat].$2;
+    return ListView.builder(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      itemExtent: _thumbSize + 20.0,
+      itemCount: names.length,
+      itemBuilder: (_, i) => _thumbCell(t, names[i], i),
+    );
+  }
+
+  Widget _thumbCell(PxTokens t, String name, int i) {
+    final sel = _selected == name;
+    return RepaintBoundary(
+      child: Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _tap(name),
+          child: SizedBox(
+            width: _thumbSize + 12,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: sel ? t.well : Colors.transparent,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: Container(
+                    width: _thumbSize.toDouble(),
+                    height: _thumbSize.toDouble(),
+                    clipBehavior: Clip.antiAlias,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: CustomPaint(
+                      painter: const CheckerPainter(cell: 8),
+                      child: i < _previews.length
+                          ? RawImage(image: _previews[i], fit: BoxFit.cover)
+                          : const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  tr(context, _labels[name]!),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: Px.body(context, 11,
+                      color: sel ? t.accent : t.text,
+                      weight: sel ? FontWeight.w700 : FontWeight.w500),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Settings card shown above the list so it stays in view for long lists.
   Widget _settings(BuildContext context, PxTokens t, String name) {
     final params = _paramsFor(name);
     final specs = _schema[name] ?? const <_Param>[];
+    final hasParams = specs.isNotEmpty || name == 'gradient_map';
     return Container(
       key: ValueKey(name),
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       margin: const EdgeInsets.only(bottom: 2),
       decoration: BoxDecoration(
-        color: t.accent.withValues(alpha: 0.07),
+        color: t.well,
         borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: t.accent.withValues(alpha: 0.6)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Text(tr(context, _labels[name]!),
-              style: Px.display(context, 14, weight: FontWeight.w600)),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr(context, _labels[name]!),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.display(context, 14, weight: FontWeight.w600),
+                ),
+              ),
+              if (hasParams) ...[
+                const SizedBox(width: 8),
+                Material(
+                  color: t.panel,
+                  borderRadius: BorderRadius.circular(999),
+                  clipBehavior: Clip.antiAlias,
+                  child: InkWell(
+                    onTap: () => _resetParams(name),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 40),
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      alignment: Alignment.center,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: t.panelBorder),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.refresh_rounded, size: 15, color: t.text),
+                          const SizedBox(width: 5),
+                          Text(
+                            tr(context, 'Reset params'),
+                            style: Px.body(context, 12,
+                                weight: FontWeight.w600, color: t.text),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
           const SizedBox(height: 10),
           if (name == 'gradient_map')
             Padding(
               padding: const EdgeInsets.only(bottom: 10),
-              child: Row(
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   _colorPill(context, 'color1', params),
-                  const SizedBox(width: 8),
                   _colorPill(context, 'color2', params),
                 ],
               ),
             ),
           for (final p in specs)
             Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: PxSlider(
-                label: tr(context, p.label),
-                value: params[p.key]!,
-                min: p.min,
-                max: p.max,
-                format: p.integer
-                    ? (v) => v.round().toString()
-                    : (v) => v.toStringAsFixed(2),
-                onChanged: (v) => setState(
-                    () => params[p.key] = p.integer ? v.roundToDouble() : v),
+              padding: const EdgeInsets.only(bottom: 12),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 56),
+                child: PxSlider(
+                  label: tr(context, p.label),
+                  value: params[p.key]!,
+                  min: p.min,
+                  max: p.max,
+                  step: p.integer ? 1 : (p.max - p.min) / 100,
+                  format: p.integer
+                      ? (v) => v.round().toString()
+                      : (v) => v.toStringAsFixed(2),
+                  onChanged: (v) => setState(
+                      () => params[p.key] = p.integer ? v.roundToDouble() : v),
+                ),
               ),
             ),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
+          Wrap(
+            alignment: WrapAlignment.end,
+            spacing: 8,
+            runSpacing: 8,
             children: [
               PxPill(
                 label: tr(context, 'Cancel'),
                 filled: false,
-                small: true,
                 onTap: _cancel,
               ),
-              const SizedBox(width: 8),
               PxPill(
                 label: tr(context, 'Apply'),
                 icon: Icons.check,
-                small: true,
                 onTap: _apply,
               ),
             ],
@@ -368,7 +718,8 @@ class _FiltersPanelState extends State<FiltersPanel> {
         child: InkWell(
           onTap: () => _pickHue(context, key, params),
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+            constraints: const BoxConstraints(minHeight: 40),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(999),
               border: Border.all(color: t.panelBorder),
@@ -377,8 +728,8 @@ class _FiltersPanelState extends State<FiltersPanel> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  width: 16,
-                  height: 16,
+                  width: 18,
+                  height: 18,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: color,

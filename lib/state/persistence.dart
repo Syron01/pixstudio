@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/blend.dart';
@@ -82,13 +83,83 @@ class ProjectStore {
     return File('${dir.path}/$id/thumb.png');
   }
 
-  /// Writes the project. The archive, metadata and thumbnail are encoded
-  /// synchronously before the first await, so the files always describe one
-  /// consistent state of [doc] even if it keeps changing during the write.
-  /// Each file is written to a temp file and renamed into place, so a crash
-  /// mid-save never leaves a truncated project behind.
+  final Map<String, ({int version, int identity, int hash, List<int> png})>
+      _pngCache = {};
+
+  static int _rasterHash(Uint8List bytes) {
+    final len = bytes.length;
+    var h = 0x811c9dc5 ^ len;
+    if (bytes.offsetInBytes & 3 == 0 && len >= 4) {
+      final words = Uint32List.view(bytes.buffer, bytes.offsetInBytes, len >> 2);
+      for (var i = 0; i < words.length; i++) {
+        h = ((h ^ words[i]) * 0x01000193) & 0x7fffffff;
+      }
+      for (var i = (len & ~3); i < len; i++) {
+        h = ((h ^ bytes[i]) * 0x01000193) & 0x7fffffff;
+      }
+      return h;
+    }
+    for (var i = 0; i < len; i++) {
+      h = ((h ^ bytes[i]) * 0x01000193) & 0x7fffffff;
+    }
+    return h;
+  }
+
+  /// Writes the project. Layer pixel snapshots and metadata are captured
+  /// synchronously before the first await so the files always describe one
+  /// consistent state of [doc], while heavy PNG/ZIP encoding runs off the
+  /// UI thread via [compute]. Unchanged layers reuse cached PNG bytes.
   Future<void> save(PaintDocument doc, String id, {Raster? thumbnail}) async {
-    final zip = _encodeArchive(doc);
+    final layers = <({
+      String key,
+      String id,
+      int version,
+      int identity,
+      int hash,
+      int width,
+      int height,
+      Uint8List? rawBytes,
+      List<int>? cachedPng,
+    })>[];
+    for (var fi = 0; fi < doc.frames.length; fi++) {
+      final f = doc.frames[fi];
+      for (final l in f.layers) {
+        final cacheKey = '$id:$fi:${l.id}';
+        final ident = identityHashCode(l.raster);
+        final hash = _rasterHash(l.raster.bytes);
+        final hit = _pngCache[cacheKey];
+        if (hit != null &&
+            hit.version == l.version &&
+            hit.identity == ident &&
+            hit.hash == hash) {
+          layers.add((
+            key: cacheKey,
+            id: l.id,
+            version: l.version,
+            identity: ident,
+            hash: hash,
+            width: l.raster.width,
+            height: l.raster.height,
+            rawBytes: null,
+            cachedPng: hit.png,
+          ));
+        } else {
+          layers.add((
+            key: cacheKey,
+            id: l.id,
+            version: l.version,
+            identity: ident,
+            hash: hash,
+            width: l.raster.width,
+            height: l.raster.height,
+            rawBytes: Uint8List.fromList(l.raster.bytes),
+            cachedPng: null,
+          ));
+        }
+      }
+    }
+
+    final manifest = _manifestJson(doc);
     final meta = utf8.encode(jsonEncode(ProjectMeta(
       id: id,
       name: doc.name,
@@ -98,20 +169,92 @@ class ProjectStore {
       modified: DateTime.now(),
       frameCount: doc.frames.length,
     ).toJson()));
-    final thumbBytes = thumbnail?.encodePng();
+    final thumbSnap = thumbnail == null
+        ? null
+        : (
+            width: thumbnail.width,
+            height: thumbnail.height,
+            bytes: Uint8List.fromList(thumbnail.bytes),
+          );
+
+    final encoded = await compute(_encodeSaveJob, (
+      manifest: manifest,
+      layers: layers,
+      thumb: thumbSnap,
+    ));
+
+    for (final item in encoded.newPngs) {
+      if (_pngCache.length > 64) _pngCache.remove(_pngCache.keys.first);
+      _pngCache[item.key] = (
+        version: item.version,
+        identity: item.identity,
+        hash: item.hash,
+        png: item.png,
+      );
+    }
 
     final dir = await root();
     final pdir = Directory('${dir.path}/$id');
     if (!await pdir.exists()) await pdir.create(recursive: true);
-    await _writeAtomic(File('${pdir.path}/project.pix'), zip);
+    await _writeAtomic(File('${pdir.path}/project.pix'), encoded.zip);
     await _writeAtomic(File('${pdir.path}/meta.json'), meta);
-    if (thumbBytes != null) {
-      await _writeAtomic(File('${pdir.path}/thumb.png'), thumbBytes);
+    if (encoded.thumbBytes != null) {
+      await _writeAtomic(File('${pdir.path}/thumb.png'), encoded.thumbBytes!);
     }
   }
 
-  static List<int> _encodeArchive(PaintDocument doc) {
+  static ({
+    List<int> zip,
+    List<int>? thumbBytes,
+    List<({String key, int version, int identity, int hash, List<int> png})>
+        newPngs,
+  }) _encodeSaveJob(
+    ({
+      String manifest,
+      List<({
+        String key,
+        String id,
+        int version,
+        int identity,
+        int hash,
+        int width,
+        int height,
+        Uint8List? rawBytes,
+        List<int>? cachedPng,
+      })> layers,
+      ({int width, int height, Uint8List bytes})? thumb,
+    }) job,
+  ) {
     final archive = Archive();
+    final manifestBytes = utf8.encode(job.manifest);
+    archive.addFile(
+        ArchiveFile('manifest.json', manifestBytes.length, manifestBytes));
+    final newPngs =
+        <({String key, int version, int identity, int hash, List<int> png})>[];
+    for (final l in job.layers) {
+      final png = l.cachedPng ??
+          Raster.fromBytes(l.width, l.height, l.rawBytes!).encodePng();
+      if (l.cachedPng == null) {
+        newPngs.add((
+          key: l.key,
+          version: l.version,
+          identity: l.identity,
+          hash: l.hash,
+          png: png,
+        ));
+      }
+      archive.addFile(ArchiveFile('${l.id}.png', png.length, png));
+    }
+    final zip = ZipEncoder().encode(archive);
+    final thumbBytes = job.thumb == null
+        ? null
+        : Raster.fromBytes(
+                job.thumb!.width, job.thumb!.height, job.thumb!.bytes)
+            .encodePng();
+    return (zip: zip, thumbBytes: thumbBytes, newPngs: newPngs);
+  }
+
+  static String _manifestJson(PaintDocument doc) {
     final manifest = <String, dynamic>{
       'name': doc.name,
       'width': doc.width,
@@ -137,15 +280,7 @@ class ProjectStore {
               })
           .toList(),
     };
-    final manifestBytes = utf8.encode(jsonEncode(manifest));
-    archive.addFile(ArchiveFile('manifest.json', manifestBytes.length, manifestBytes));
-    for (final f in doc.frames) {
-      for (final l in f.layers) {
-        final png = l.raster.encodePng();
-        archive.addFile(ArchiveFile('${l.id}.png', png.length, png));
-      }
-    }
-    return ZipEncoder().encode(archive);
+    return jsonEncode(manifest);
   }
 
   static Future<void> _writeAtomic(File target, List<int> bytes) async {
@@ -205,6 +340,7 @@ class ProjectStore {
   }
 
   Future<void> delete(String id) async {
+    _pngCache.removeWhere((k, _) => k.startsWith('$id:'));
     final dir = await root();
     final pdir = Directory('${dir.path}/$id');
     if (await pdir.exists()) await pdir.delete(recursive: true);

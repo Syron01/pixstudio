@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../state/settings_controller.dart';
 import '../glass.dart';
@@ -18,7 +17,7 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  String _version = '1.0.0';
+  String _version = '1.0';
 
   @override
   void initState() {
@@ -49,36 +48,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadVersion() async {
     try {
       final info = await PackageInfo.fromPlatform();
-      if (mounted) {
-        setState(() => _version = '${info.version}+${info.buildNumber}');
-      }
+      if (mounted) setState(() => _version = info.version);
     } catch (_) {}
-  }
-
-  Future<void> _openGitHub() async {
-    final message = tr(context, 'Could not open the link');
-    try {
-      final ok = await launchUrl(
-        Uri.parse('https://github.com/Syron01/pixstudio'),
-        mode: LaunchMode.externalApplication,
-      );
-      if (!ok && mounted) _toast(message);
-    } catch (_) {
-      if (mounted) _toast(message);
-    }
-  }
-
-  void _toast(String message) {
-    final t = Px.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(message, style: Px.body(context, 13, color: t.pillText)),
-        backgroundColor: t.pill,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        duration: const Duration(seconds: 2),
-      ),
-    );
   }
 
   void _setLocale(int i) {
@@ -87,415 +58,214 @@ class _SettingsScreenState extends State<SettingsScreen> {
     LocaleScope.of(context).set(locale);
   }
 
-  Widget _switch(bool value, ValueChanged<bool> onChanged) {
-    final t = Px.of(context);
-    return Switch(
-      value: value,
-      activeThumbColor: t.accent,
-      activeTrackColor: t.accent.withValues(alpha: 0.35),
-      onChanged: onChanged,
-    );
-  }
+  // ---- building blocks -------------------------------------------------
 
-  Widget _row({
-    required IconData icon,
-    required String title,
-    String? subtitle,
-    required Widget trailing,
-    VoidCallback? onTap,
-  }) {
+  Widget _header() {
     final t = Px.of(context);
-    final content = Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
       child: Row(
         children: [
-          Icon(icon, size: 18, color: t.muted),
-          const SizedBox(width: 14),
           Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: Px.body(context, 14, weight: FontWeight.w600),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 2),
-                  Text(subtitle, style: Px.body(context, 11, color: t.muted)),
-                ],
-              ],
+            child: Text(
+              tr(context, 'Settings'),
+              style: Px.body(context, 22, weight: FontWeight.w700, color: t.text),
             ),
           ),
-          const SizedBox(width: 12),
-          trailing,
+          IconButton(
+            tooltip: tr(context, 'Close'),
+            onPressed: () => Navigator.maybePop(context),
+            icon: Icon(Icons.check, color: t.text, size: 26),
+          ),
         ],
       ),
     );
-    if (onTap == null) return content;
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
-      child: content,
-    );
   }
 
-  Widget _section(String label, List<Widget> rows) {
+  Widget _section(String title, List<Widget> children) {
     final t = Px.of(context);
-    final children = <Widget>[];
-    for (var i = 0; i < rows.length; i++) {
-      if (i > 0) {
-        children.add(Divider(height: 1, thickness: 1, color: t.panelBorder));
-      }
-      children.add(rows[i]);
+    final items = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) items.add(const SizedBox(height: 16));
+      items.add(children[i]);
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Padding(
-          padding: const EdgeInsets.only(left: 6, bottom: 8),
+          padding: const EdgeInsets.fromLTRB(6, 18, 6, 8),
           child: Text(
-            label,
-            style: Px.body(
-              context,
-              11,
-              weight: FontWeight.w700,
-              color: t.muted,
-            ).copyWith(letterSpacing: 1.2),
+            title,
+            style: Px.body(context, 17, weight: FontWeight.w600, color: t.text),
           ),
         ),
-        GlassPanel(
-          radius: Px.radiusCard,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-          child: Column(children: children),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: t.well,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: items),
         ),
-        const SizedBox(height: 24),
       ],
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
+  /// A label on the left (multi-line allowed) and a control on the right.
+  Widget _row(String label, Widget trailing, {String? subtitle}) {
     final t = Px.of(context);
-    final s = widget.settings;
-    return Scaffold(
-      backgroundColor: t.bg,
-      body: Stack(
-        children: [
-          Positioned.fill(child: CustomPaint(painter: _SettingsBgPainter(t))),
-          SafeArea(
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: Px.body(context, 17, color: t.text)),
+              if (subtitle != null)
+                Text(subtitle, style: Px.body(context, 13, color: t.muted)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 12),
+        trailing,
+      ],
+    );
+  }
+
+  Widget _switchRow(String label, bool value, ValueChanged<bool> onChanged,
+      {String? subtitle}) {
+    return _row(
+      label,
+      Switch(value: value, onChanged: onChanged),
+      subtitle: subtitle,
+    );
+  }
+
+  Widget _pillButton(String label, VoidCallback onTap) {
+    final t = Px.of(context);
+    return Material(
+      color: t.pill,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: SizedBox(
+          height: 46,
+          width: double.infinity,
+          child: Center(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Px.body(context, 16, weight: FontWeight.w500, color: t.pillText),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showShortcuts() {
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        final rows = <(String, String)>[
+          ('B', tr(ctx, 'Brush')),
+          ('E', tr(ctx, 'Eraser')),
+          ('G', tr(ctx, 'Fill')),
+          ('I', tr(ctx, 'Eyedropper')),
+          ('M', tr(ctx, 'Selection')),
+          ('V', tr(ctx, 'Move')),
+          ('T', tr(ctx, 'Text')),
+          ('Ctrl+T', tr(ctx, 'Transform')),
+          ('R', tr(ctx, 'Shapes')),
+          ('H', tr(ctx, 'Hand')),
+          ('Space', tr(ctx, 'Hold to pan')),
+          ('[ ]', tr(ctx, 'Brush size')),
+          ('Ctrl+Z', tr(ctx, 'Undo')),
+          ('Ctrl+Y / Ctrl+Shift+Z', tr(ctx, 'Redo')),
+          ('Ctrl+S', tr(ctx, 'Save')),
+          ('Ctrl+E', tr(ctx, 'Export')),
+          ('+ / -', tr(ctx, 'Zoom in / out')),
+          ('0', tr(ctx, 'Fit to screen')),
+        ];
+        final t = Px.of(ctx);
+        return Dialog(
+          backgroundColor: t.panel,
+          insetPadding: const EdgeInsets.all(16),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 400, maxHeight: 580),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-                  child: Row(
-                    children: [
-                      GlassCircle(
-                        icon: Icons.arrow_back,
-                        tooltip: tr(context, 'Back'),
-                        onTap: () => Navigator.pop(context),
-                      ),
-                      const SizedBox(width: 14),
-                      Text(
-                        tr(context, 'Settings'),
-                        style: Px.display(context, 30),
-                      ),
-                    ],
+                  padding: const EdgeInsets.fromLTRB(20, 18, 20, 10),
+                  child: Text(
+                    tr(ctx, 'Keyboard Shortcuts'),
+                    style: Px.body(ctx, 20, weight: FontWeight.w700, color: t.text),
                   ),
                 ),
-                Expanded(
+                Flexible(
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(20, 12, 20, 32),
-                    child: Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 620),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            _Reveal(
-                              index: 0,
-                              child: _section(tr(context, 'Theme'), [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: ThemePickerGrid(
-                                    selectedId: s.themeId,
-                                    onSelected: (id) => s.set('themeId', id),
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            _Reveal(
-                              index: 1,
-                              child: _section(tr(context, 'Customize'), [
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        tr(context, 'Accent color'),
-                                        style: Px.body(
-                                          context,
-                                          14,
-                                          weight: FontWeight.w600,
-                                        ),
+                    padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+                    child: Column(
+                      children: [
+                        for (final r in rows)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 5),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Flexible(
+                                  flex: 4,
+                                  fit: FlexFit.tight,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 4,
                                       ),
-                                      const SizedBox(height: 2),
-                                      Text(
-                                        tr(
-                                          context,
-                                          'Overrides the theme accent',
-                                        ),
-                                        style: Px.body(
-                                          context,
-                                          11,
-                                          color: t.muted,
-                                        ),
+                                      decoration: BoxDecoration(
+                                        color: t.well,
+                                        borderRadius: BorderRadius.circular(6),
                                       ),
-                                      const SizedBox(height: 12),
-                                      AccentPicker(
-                                        value: s.accent,
-                                        themeAccent: PxThemes.byId(s.themeId)
-                                            .accent,
-                                        onChanged: (c) => s.setAccent(c),
+                                      child: Text(
+                                        r.$1,
+                                        style: Px.body(ctx, 13, weight: FontWeight.w600, color: t.text),
                                       ),
-                                    ],
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: PxSlider(
-                                    value: s.cornerRadius,
-                                    min: 4,
-                                    max: 32,
-                                    label: tr(context, 'Corner radius'),
-                                    format: (v) => '${v.round()} px',
-                                    onChanged: (v) => s.set(
-                                      'cornerRadius',
-                                      v.roundToDouble(),
                                     ),
                                   ),
                                 ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: PxSlider(
-                                    value: s.uiScale,
-                                    min: 0.8,
-                                    max: 1.4,
-                                    label: tr(context, 'UI scale'),
-                                    format: (v) => '${(v * 100).round()}%',
-                                    onChanged: (v) =>
-                                        s.set('uiScale', (v * 20).round() / 20),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        tr(context, 'Density'),
-                                        style: Px.body(
-                                          context,
-                                          11,
-                                          color: t.muted,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 8),
-                                      PxSegmented(
-                                        labels: [
-                                          tr(context, 'Compact'),
-                                          tr(context, 'Comfortable'),
-                                          tr(context, 'Spacious'),
-                                        ],
-                                        index: s.density.index,
-                                        onChanged: (i) => s.set(
-                                          'density',
-                                          PxDensity.values[i],
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                _row(
-                                  icon: Icons.blur_on,
-                                  title: tr(context, 'Glass blur'),
-                                  subtitle: tr(
-                                    context,
-                                    'Frosted panels. Off gives solid panels',
-                                  ),
-                                  trailing: _switch(
-                                    s.glassBlur,
-                                    (v) => s.set('glassBlur', v),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 10,
-                                  ),
-                                  child: Center(
-                                    child: PxPill(
-                                      label: tr(context, 'Reset appearance'),
-                                      icon: Icons.restart_alt,
-                                      filled: false,
-                                      small: true,
-                                      onTap: () => s.resetAppearance(),
-                                    ),
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            _Reveal(
-                              index: 2,
-                              child: _section(tr(context, 'Language'), [
-                                _row(
-                                  icon: Icons.translate,
-                                  title: tr(context, 'Language'),
-                                  trailing: PxSegmented(
-                                    labels: const ['EN', 'TR'],
-                                    index: s.locale == 'tr' ? 1 : 0,
-                                    onChanged: _setLocale,
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            _Reveal(
-                              index: 3,
-                              child: _section(tr(context, 'Drawing'), [
-                                _row(
-                                  icon: Icons.grid_on,
-                                  title: tr(context, 'Grid'),
-                                  subtitle: tr(
-                                    context,
-                                    'Default for new projects',
-                                  ),
-                                  trailing: _switch(
-                                    s.gridDefault,
-                                    (v) => s.set('grid', v),
-                                  ),
-                                ),
-                                _row(
-                                  icon: Icons.gesture,
-                                  title: tr(context, 'Pressure'),
-                                  subtitle: tr(
-                                    context,
-                                    'Default for new projects',
-                                  ),
-                                  trailing: _switch(
-                                    s.pressureDefault,
-                                    (v) => s.set('pressure', v),
-                                  ),
-                                ),
-                                _row(
-                                  icon: Icons.timelapse,
-                                  title: tr(context, 'Timelapse'),
-                                  subtitle: tr(
-                                    context,
-                                    'Default for new projects',
-                                  ),
-                                  trailing: _switch(
-                                    s.timelapseDefault,
-                                    (v) => s.set('timelapse', v),
-                                  ),
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 14,
-                                  ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      PxSlider(
-                                        value: s.undoBudgetMB.toDouble(),
-                                        min: 128,
-                                        max: 2048,
-                                        label: tr(context, 'Undo memory'),
-                                        format: (v) => '${v.round()} MB',
-                                        onChanged: (v) =>
-                                            s.set('undoBudget', v.round()),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        tr(
-                                          context,
-                                          'Memory cap for undo history',
-                                        ),
-                                        style: Px.body(
-                                          context,
-                                          11,
-                                          color: t.muted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ]),
-                            ),
-                            _Reveal(
-                              index: 4,
-                              child: _section(tr(context, 'About'), [
-                                _row(
-                                  icon: Icons.brush_outlined,
-                                  title: 'PixStudio',
-                                  trailing: Text(
-                                    _version,
-                                    style: Px.body(
-                                      context,
-                                      12,
-                                      weight: FontWeight.w600,
-                                      color: t.muted,
-                                    ),
-                                  ),
-                                ),
-                                _row(
-                                  icon: Icons.code,
-                                  title: tr(context, 'GitHub'),
-                                  subtitle: 'Syron01/pixstudio',
-                                  trailing: Icon(
-                                    Icons.open_in_new,
-                                    size: 14,
-                                    color: t.muted,
-                                  ),
-                                  onTap: _openGitHub,
-                                ),
-                                Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 12,
-                                  ),
+                                const SizedBox(width: 12),
+                                Flexible(
+                                  flex: 5,
+                                  fit: FlexFit.tight,
                                   child: Text(
-                                    tr(
-                                      context,
-                                      'Every pro feature free. No ads. No paywalls.',
-                                    ),
-                                    textAlign: TextAlign.center,
-                                    style: Px.body(context, 12, color: t.muted),
+                                    r.$2,
+                                    style: Px.body(ctx, 15, color: t.text),
                                   ),
                                 ),
-                              ]),
+                              ],
                             ),
-                            Center(
-                              child: PxPill(
-                                label: tr(context, 'Free forever'),
-                                icon: Icons.favorite_border,
-                                filled: false,
-                                small: true,
-                              ),
-                            ),
-                          ],
-                        ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton(
+                      onPressed: () => Navigator.pop(ctx),
+                      child: Text(
+                        tr(ctx, 'Close'),
+                        style: Px.body(ctx, 15, weight: FontWeight.w600, color: t.link),
                       ),
                     ),
                   ),
@@ -503,69 +273,313 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
           ),
-        ],
-      ),
+        );
+      },
     );
   }
-}
 
-class _Reveal extends StatelessWidget {
-  const _Reveal({required this.index, required this.child});
-
-  final int index;
-  final Widget child;
+  // ---- build -----------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    return TweenAnimationBuilder<double>(
-      tween: Tween(begin: 0, end: 1),
-      duration: Duration(milliseconds: 380 + index * 90),
-      curve: Curves.easeOutCubic,
-      builder: (context, v, child) => Opacity(
-        opacity: v,
-        child: Transform.translate(
-          offset: Offset(0, (1 - v) * 18),
-          child: child,
+    final t = Px.of(context);
+    final s = widget.settings;
+    final densityLabels = [
+      tr(context, 'Compact'),
+      tr(context, 'Comfortable'),
+      tr(context, 'Spacious'),
+    ];
+
+    return DecoratedBox(
+      decoration: BoxDecoration(color: t.bg),
+      child: SafeArea(
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: t.panel,
+                  borderRadius: BorderRadius.circular(26),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(
+                          alpha: t.panel.computeLuminance() > 0.5 ? 0.10 : 0.35),
+                      blurRadius: 24,
+                      offset: const Offset(0, 8),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(26),
+                  child: Column(
+                    children: [
+                      _header(),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 20),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _section(tr(context, 'Theme'), [
+                                ThemePickerGrid(
+                                  selectedId: s.themeId,
+                                  onSelected: (id) => s.set('themeId', id),
+                                ),
+                              ]),
+                              _section(tr(context, 'Appearance'), [
+                                PxSlider(
+                                  value: s.cornerRadius,
+                                  min: 4,
+                                  max: 32,
+                                  label: tr(context, 'Corner radius'),
+                                  format: (v) => '${v.round()} px',
+                                  onChanged: (v) =>
+                                      s.set('cornerRadius', v.roundToDouble()),
+                                ),
+                                PxSlider(
+                                  value: s.uiScale,
+                                  min: 0.8,
+                                  max: 1.4,
+                                  label: tr(context, 'UI scale'),
+                                  format: (v) => '${(v * 100).round()}%',
+                                  onChanged: (v) =>
+                                      s.set('uiScale', (v * 20).round() / 20),
+                                ),
+                                _row(
+                                  tr(context, 'Density'),
+                                  _Dropdown(
+                                    labels: densityLabels,
+                                    index: s.density.index,
+                                    onChanged: (i) =>
+                                        s.set('density', PxDensity.values[i]),
+                                  ),
+                                ),
+                                _row(
+                                  tr(context, 'Editor layout'),
+                                  _Dropdown(
+                                    labels: [
+                                      tr(context, 'Studio'),
+                                      tr(context, 'Classic'),
+                                    ],
+                                    index: s.procreateMode ? 0 : 1,
+                                    onChanged: (i) =>
+                                        s.set('procreateMode', i == 0),
+                                  ),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Right-hand interface'),
+                                  s.rightHandedDefault,
+                                  (v) => s.set('rightHanded', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Glass blur'),
+                                  s.glassBlur,
+                                  (v) => s.set('glassBlur', v),
+                                  subtitle: tr(
+                                    context,
+                                    'Frosted panels. Off gives solid panels',
+                                  ),
+                                ),
+                              ]),
+                              _section(tr(context, 'Language'), [
+                                _row(
+                                  tr(context, 'Language'),
+                                  _Dropdown(
+                                    labels: const ['English', 'Türkçe'],
+                                    index: s.locale == 'tr' ? 1 : 0,
+                                    onChanged: _setLocale,
+                                  ),
+                                ),
+                              ]),
+                              _section(tr(context, 'Canvas'), [
+                                _switchRow(
+                                  tr(context, 'Grid'),
+                                  s.gridDefault,
+                                  (v) => s.set('grid', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Timelapse'),
+                                  s.timelapseDefault,
+                                  (v) => s.set('timelapse', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'QuickShape (Hold to snap)'),
+                                  s.quickShapeDefault,
+                                  (v) => s.set('quickShape', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Snap to guides'),
+                                  s.snapDefault,
+                                  (v) => s.set('snap', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Palm rejection (Stylus only)'),
+                                  s.palmRejectionDefault,
+                                  (v) => s.set('palmRejection', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                              ]),
+                              _section(tr(context, 'Brush'), [
+                                _switchRow(
+                                  tr(context, 'Pressure'),
+                                  s.pressureDefault,
+                                  (v) => s.set('pressure', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                                _switchRow(
+                                  tr(context, 'Brush cursor ring'),
+                                  s.brushCursorDefault,
+                                  (v) => s.set('brushCursor', v),
+                                  subtitle: tr(context, 'Default for new projects'),
+                                ),
+                              ]),
+                              _section(tr(context, 'Undo'), [
+                                PxSlider(
+                                  value: s.undoBudgetMB.toDouble(),
+                                  min: 128,
+                                  max: 2048,
+                                  label: tr(context, 'Undo memory'),
+                                  format: (v) => '${v.round()} MB',
+                                  onChanged: (v) => s.set('undoBudget', v.round()),
+                                ),
+                                Text(
+                                  tr(context, 'Memory cap for undo history'),
+                                  style: Px.body(context, 13, color: t.muted),
+                                ),
+                              ]),
+                              _section(tr(context, 'Reset'), [
+                                _pillButton(
+                                  tr(context, 'Reset appearance'),
+                                  () => s.resetAppearance(),
+                                ),
+                              ]),
+                              _section(tr(context, 'About'), [
+                                Text(
+                                  'PixStudio',
+                                  style: Px.body(context, 20, weight: FontWeight.w700, color: t.text),
+                                ),
+                                Text(
+                                  'Ver. $_version',
+                                  style: Px.body(context, 14, color: t.muted),
+                                ),
+                                Text(
+                                  tr(context, 'Every feature is free. No ads.'),
+                                  style: Px.body(context, 14, color: t.muted),
+                                ),
+                                _pillButton(
+                                  tr(context, 'Show Keyboard Shortcuts'),
+                                  _showShortcuts,
+                                ),
+                              ]),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
-      child: child,
     );
   }
 }
 
-class _SettingsBgPainter extends CustomPainter {
-  _SettingsBgPainter(this.t);
+/// Tonal rounded box with a chevron. Tapping it opens a popup menu to
+/// choose one of [labels].
+class _Dropdown extends StatelessWidget {
+  const _Dropdown({
+    required this.labels,
+    required this.index,
+    required this.onChanged,
+  });
 
-  final PxTokens t;
+  final List<String> labels;
+  final int index;
+  final ValueChanged<int> onChanged;
 
-  void _glow(Canvas canvas, Offset center, double radius, Color color) {
-    canvas.drawCircle(
-      center,
-      radius,
-      Paint()
-        ..shader = RadialGradient(colors: [color, color.withValues(alpha: 0)])
-            .createShader(Rect.fromCircle(center: center, radius: radius)),
+  double _dropdownWidth(BuildContext context) {
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    return screenWidth < 380 ? 124 : 170;
+  }
+
+  Future<void> _open(BuildContext context) async {
+    final t = Px.of(context);
+    final width = _dropdownWidth(context);
+    final box = context.findRenderObject()! as RenderBox;
+    final overlay =
+        Overlay.of(context, rootOverlay: true).context.findRenderObject()!
+            as RenderBox;
+    final topLeft = box.localToGlobal(Offset.zero, ancestor: overlay);
+    final picked = await showMenu<int>(
+      context: context,
+      position: RelativeRect.fromRect(
+        topLeft & box.size,
+        Offset.zero & overlay.size,
+      ),
+      color: t.panel,
+      constraints: BoxConstraints(minWidth: width, maxWidth: width),
+      items: [
+        for (var i = 0; i < labels.length; i++)
+          PopupMenuItem<int>(
+            value: i,
+            child: Text(
+              labels[i],
+              style: TextStyle(
+                fontFamily: 'Manrope',
+                fontSize: 16,
+                color: t.text,
+                fontWeight: i == index ? FontWeight.w700 : FontWeight.w400,
+              ),
+            ),
+          ),
+      ],
     );
+    if (picked != null) onChanged(picked);
   }
 
   @override
-  void paint(Canvas canvas, Size size) {
-    canvas.drawRect(Offset.zero & size, Paint()..color = t.bg);
-    final base = size.shortestSide;
-    _glow(
-      canvas,
-      Offset(size.width * 0.85, size.height * 0.05),
-      base * 0.9,
-      t.bgGlow,
-    );
-    _glow(
-      canvas,
-      Offset(size.width * 0.1, size.height * 0.95),
-      base * 0.8,
-      Color.lerp(t.glow, const Color(0xFFE8A87C), 0.6)!.withValues(alpha: 0.08),
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    return SizedBox(
+      width: _dropdownWidth(context),
+      child: Material(
+        color: t.well,
+        borderRadius: BorderRadius.circular(8),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => _open(context),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    labels[index],
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontFamily: 'Manrope',
+                      fontSize: 16,
+                      color: t.text,
+                    ),
+                  ),
+                ),
+                Icon(Icons.expand_less, size: 20, color: t.muted),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
-
-  @override
-  bool shouldRepaint(covariant _SettingsBgPainter old) => old.t != t;
 }
