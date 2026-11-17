@@ -9,6 +9,7 @@ import 'dabs.dart';
 /// Projects [p] radially onto the ellipse centred at [c] with semi-axes
 /// [rx] / [ry]. A circle is the case rx == ry.
 Offset projectOntoEllipse(Offset p, Offset c, double rx, double ry) {
+  if (rx <= 0 || ry <= 0) return c;
   final dx = p.dx - c.dx, dy = p.dy - c.dy;
   final s = math.sqrt((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry));
   if (s < 1e-9) return Offset(c.dx + rx, c.dy);

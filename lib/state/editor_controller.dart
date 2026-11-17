@@ -40,8 +40,9 @@ enum RulerKind {
 enum MirrorAxis { vertical, horizontal, both }
 
 /// Stabilizer behaviour. Real-time smooths as you draw (adds lag). Post-
-/// correction draws the raw path and smooths it when the stroke ends.
-enum StabilizerMode { realtime, postCorrection }
+/// correction draws the raw path and smooths it when the stroke ends. Rope
+/// pulls the brush along a virtual taut string.
+enum StabilizerMode { realtime, postCorrection, rope }
 
 /// What the fill tool samples when it decides where the fill goes.
 enum FillReference { currentLayer, allLayers }
@@ -157,6 +158,8 @@ class EditorController extends ChangeNotifier {
 
   List<Dab> liveDabs = [];
   BrushDef? liveBrush;
+  Offset? ropeCursor;
+  Offset? ropeAnchor;
   Rect? liveShape;
   Rect? liveSelect;
   List<Offset> liveLasso = [];
@@ -171,7 +174,10 @@ class EditorController extends ChangeNotifier {
   Color? quickPickColor;
 
   bool transforming = false;
+  int transformRev = 0;
   Affine transform = const Affine.identity();
+  bool transformUniform = true;
+  bool transformBilinear = true;
   Raster? _transformSource;
   Rect _transformBounds = Rect.zero;
 
@@ -200,13 +206,17 @@ class EditorController extends ChangeNotifier {
 
   int tick = 0;
   Timer? _saveTimer;
+  Timer? _timelapseTimer;
+  bool _timelapseBusy = false;
   bool _dirty = false;
   bool _disposed = false;
   Future<void> _saveChain = Future.value();
   bool _strokeActive = false;
+  bool _moveChanged = false;
   final List<StrokePoint> _pts = [];
   final List<StrokePoint> _raw = [];
   late Stabilizer _stab;
+  late RopeStabilizer _rope;
   StrokeDabStream? _dabStream;
   int _streamSyncedCount = 0;
   bool _hasTipDab = false;
@@ -361,18 +371,32 @@ class EditorController extends ChangeNotifier {
           toast('Layer is locked');
           return;
         }
-        undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
         _strokeActive = true;
         quickShapeSnapped = false;
         quickShapeLabel = null;
         _quickShapedPts = null;
         _stab = Stabilizer(stabilizer);
+        _rope = RopeStabilizer(stabilizer);
         _seed = DateTime.now().microsecondsSinceEpoch & 0xffff;
         _raw.clear();
         _pts.clear();
         final p0 = _strokePoint(canvas, pressure);
         _raw.add(p0);
-        final sm0 = stabilizerMode == StabilizerMode.realtime ? _stab.feed(p0) : p0;
+        final StrokePoint sm0;
+        switch (stabilizerMode) {
+          case StabilizerMode.realtime:
+            ropeCursor = null;
+            ropeAnchor = null;
+            sm0 = _stab.feed(p0);
+          case StabilizerMode.rope:
+            sm0 = _rope.feed(p0);
+            ropeCursor = stabilizer > 0 ? _rope.cursor?.offset : null;
+            ropeAnchor = stabilizer > 0 ? _rope.anchor?.offset : null;
+          case StabilizerMode.postCorrection:
+            ropeCursor = null;
+            ropeAnchor = null;
+            sm0 = p0;
+        }
         _pts.add(sm0);
         liveBrush = effectiveBrush;
         _hasTipDab = false;
@@ -395,7 +419,6 @@ class EditorController extends ChangeNotifier {
           liveDabs = _genDabs();
         }
         strokeNotifier.value++;
-        notify();
       case ToolType.move:
         if (doc.activeLayer.locked) {
           toast('Layer is locked');
@@ -403,6 +426,7 @@ class EditorController extends ChangeNotifier {
         }
         undo.push(UndoStack.capture(doc, changedLayers: [doc.activeLayer.id]));
         _moveLast = canvas;
+        _moveChanged = false;
         _strokeActive = true;
       case ToolType.select:
         _strokeActive = true;
@@ -434,7 +458,17 @@ class EditorController extends ChangeNotifier {
         if (quickShapeSnapped) return;
         final p = _strokePoint(canvas, pressure);
         _raw.add(p);
-        final smoothed = stabilizerMode == StabilizerMode.realtime ? _stab.feed(p) : p;
+        final StrokePoint smoothed;
+        switch (stabilizerMode) {
+          case StabilizerMode.realtime:
+            smoothed = _stab.feed(p);
+          case StabilizerMode.rope:
+            smoothed = _rope.feed(p);
+            ropeCursor = _rope.cursor?.offset;
+            ropeAnchor = stabilizer > 0 ? _rope.anchor?.offset : null;
+          case StabilizerMode.postCorrection:
+            smoothed = p;
+        }
         _pts.add(smoothed);
         if (_dabStream != null) {
           if (_hasTipDab && liveDabs.isNotEmpty) {
@@ -471,9 +505,13 @@ class EditorController extends ChangeNotifier {
       case ToolType.move:
         if (_moveLast != null) {
           final d = canvas - _moveLast!;
-          _shiftLayer(doc.activeLayer, d.dx.round(), d.dy.round());
-          _moveLast = canvas;
-          notify();
+          final dx = d.dx.round(), dy = d.dy.round();
+          if (dx != 0 || dy != 0) {
+            _shiftLayer(doc.activeLayer, dx, dy);
+            _moveChanged = true;
+            _moveLast = canvas;
+            strokeNotifier.value++;
+          }
         }
       case ToolType.select:
         if (selectShape == SelectShape.lasso) {
@@ -503,11 +541,29 @@ class EditorController extends ChangeNotifier {
       case ToolType.smudge:
       case ToolType.eraser:
         final layer = doc.activeLayer;
+        final activeBrush = liveBrush;
+        ropeCursor = null;
+        ropeAnchor = null;
+        if (_quickShapedPts == null &&
+            stabilizerMode == StabilizerMode.rope &&
+            stabilizer > 0 &&
+            _raw.isNotEmpty) {
+          final tail = _rope.finish(_raw.last);
+          if (tail.isNotEmpty) {
+            _pts.addAll(tail);
+          }
+        }
         // Commit regenerates the dabs so post-correction and fade-out apply.
         final dabs = _quickShapedPts != null ? liveDabs : _genDabs(commit: true);
-        stampDabs(layer.raster, dabs, liveBrush!,
-            mask: selection, alphaLock: layer.alphaLock);
-        layer.bump();
+        if (activeBrush != null && dabs.isNotEmpty) {
+          final (x0, y0, x1, y1) = _dabsDirtyRect(dabs, activeBrush);
+          if (x0 <= x1 && y0 <= y1) {
+            undo.push(UndoStack.captureRegion(doc, layer.id, x0, y0, x1, y1));
+            stampDabs(layer.raster, dabs, activeBrush,
+                mask: selection, alphaLock: layer.alphaLock);
+            layer.bump();
+          }
+        }
         _raw.clear();
         _dabStream = null;
         _streamSyncedCount = 0;
@@ -518,10 +574,20 @@ class EditorController extends ChangeNotifier {
         liveDabs = [];
         liveBrush = null;
         strokeNotifier.value++;
-        _afterCommit();
+        if (activeBrush != null && dabs.isNotEmpty) {
+          _afterCommit();
+        } else {
+          notify();
+        }
       case ToolType.move:
         _moveLast = null;
-        _afterCommit();
+        if (_moveChanged) {
+          _afterCommit();
+        } else {
+          undo.discardLast();
+          notify();
+        }
+        _moveChanged = false;
       case ToolType.select:
         _commitSelect(canvas);
       case ToolType.shape:
@@ -536,7 +602,32 @@ class EditorController extends ChangeNotifier {
     }
   }
 
+  (int, int, int, int) _dabsDirtyRect(List<Dab> dabs, BrushDef b) {
+    var minX = doc.width, minY = doc.height, maxX = -1, maxY = -1;
+    final blurPad = b.blurAmount > 0 ? 16 : 2;
+    for (final d in dabs) {
+      final half = d.size * 0.5 + blurPad;
+      final x0 = (d.x - half).floor();
+      final y0 = (d.y - half).floor();
+      final x1 = (d.x + half).ceil();
+      final y1 = (d.y + half).ceil();
+      if (x0 < minX) minX = x0;
+      if (y0 < minY) minY = y0;
+      if (x1 > maxX) maxX = x1;
+      if (y1 > maxY) maxY = y1;
+    }
+    minX = minX.clamp(0, doc.width - 1);
+    minY = minY.clamp(0, doc.height - 1);
+    maxX = maxX.clamp(0, doc.width - 1);
+    maxY = maxY.clamp(0, doc.height - 1);
+    return (minX, minY, maxX, maxY);
+  }
+
   void cancelStroke() {
+    if (tool == ToolType.move && _strokeActive) {
+      undo.discardLast();
+      _moveChanged = false;
+    }
     _strokeActive = false;
     _pts.clear();
     _raw.clear();
@@ -548,6 +639,8 @@ class EditorController extends ChangeNotifier {
     quickShapeLabel = null;
     liveDabs = [];
     liveBrush = null;
+    ropeCursor = null;
+    ropeAnchor = null;
     liveShape = null;
     liveSelect = null;
     liveLasso = [];
@@ -794,21 +887,23 @@ class EditorController extends ChangeNotifier {
   void _shiftLayer(PaintLayer layer, int dx, int dy) {
     if (dx == 0 && dy == 0) return;
     final src = layer.raster;
-    final out = Raster(src.width, src.height);
-    for (var y = 0; y < src.height; y++) {
-      final sy = y - dy;
-      if (sy < 0 || sy >= src.height) continue;
-      for (var x = 0; x < src.width; x++) {
-        final sx = x - dx;
-        if (sx < 0 || sx >= src.width) continue;
-        final si = src.idx(sx, sy), di = out.idx(x, y);
-        out.bytes[di] = src.bytes[si];
-        out.bytes[di + 1] = src.bytes[si + 1];
-        out.bytes[di + 2] = src.bytes[si + 2];
-        out.bytes[di + 3] = src.bytes[si + 3];
+    final w = src.width, h = src.height;
+    final out = Uint8List(src.byteLength);
+    final copyX0 = math.max(0, dx);
+    final copyX1 = math.min(w, w + dx);
+    if (copyX0 < copyX1) {
+      final rowBytes = (copyX1 - copyX0) * 4;
+      final srcStride = w * 4;
+      final sx0 = copyX0 - dx;
+      for (var y = 0; y < h; y++) {
+        final sy = y - dy;
+        if (sy < 0 || sy >= h) continue;
+        final dstOff = y * srcStride + copyX0 * 4;
+        final srcOff = sy * srcStride + sx0 * 4;
+        out.setRange(dstOff, dstOff + rowBytes, src.bytes, srcOff);
       }
     }
-    src.bytes.setAll(0, out.bytes);
+    src.bytes.setAll(0, out);
     layer.bump();
   }
 
@@ -822,7 +917,6 @@ class EditorController extends ChangeNotifier {
     }
     final x = at.dx.floor().clamp(0, doc.width - 1);
     final y = at.dy.floor().clamp(0, doc.height - 1);
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     final allLayers = fillReference == FillReference.allLayers;
     final job = FillJob(
         allLayers ? Uint8List(0) : Uint8List.fromList(layer.raster.bytes),
@@ -838,7 +932,8 @@ class EditorController extends ChangeNotifier {
         antialias: fillAntialias,
         expansion: fillExpansion.clamp(-10, 10));
     final mask = await compute(fillMask, job);
-    if (mask.isEmpty) return;
+    if (mask.isEmpty || _disposed) return;
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     final sel = selection;
     final argb = color.toARGB32();
     final fr = (argb >> 16) & 255, fg = (argb >> 8) & 255, fb = argb & 255;
@@ -1081,11 +1176,14 @@ class EditorController extends ChangeNotifier {
         _transformSource = extractMaskedBounds(layer.raster, selection!, b);
       }
     } else {
-      _transformBounds =
-          Rect.fromLTWH(0, 0, doc.width.toDouble(), doc.height.toDouble());
+      final content = rasterOpaqueBounds(layer.raster);
+      _transformBounds = (content != null && !content.isEmpty)
+          ? content
+          : Rect.fromLTWH(0, 0, doc.width.toDouble(), doc.height.toDouble());
       _transformSource = layer.raster.clone();
     }
     transforming = true;
+    transformRev++;
     transform = const Affine.identity();
     snapGuideX = false;
     snapGuideY = false;
@@ -1181,6 +1279,13 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
+  void resetTransform() {
+    transform = const Affine.identity();
+    snapGuideX = false;
+    snapGuideY = false;
+    notify();
+  }
+
   void commitTransform() {
     if (!transforming || _transformSource == null) return;
     final layer = doc.activeLayer;
@@ -1188,11 +1293,13 @@ class EditorController extends ChangeNotifier {
     if (selection != null) {
       final b = _transformBounds;
       final moved = transform.applyAt(
-          _transformSource!, doc.width, doc.height, b.left, b.top);
+          _transformSource!, doc.width, doc.height, b.left, b.top,
+          bilinear: transformBilinear);
       clearMasked(layer.raster, selection!);
       layer.raster.composite(moved);
     } else {
-      final moved = transform.apply(_transformSource!);
+      final moved =
+          transform.apply(_transformSource!, bilinear: transformBilinear);
       layer.raster.bytes.setAll(0, moved.bytes);
     }
     layer.bump();
@@ -1525,6 +1632,39 @@ class EditorController extends ChangeNotifier {
     _afterCommit();
   }
 
+  /// Resizes or crops the document canvas to [newW] x [newH].
+  /// When [resample] is true, every layer is bilinearly rescaled; otherwise
+  /// layers are cropped or padded according to [align]. Undoable.
+  void resizeCanvas(
+    int newW,
+    int newH, {
+    bool resample = false,
+    Alignment align = Alignment.center,
+  }) {
+    if (newW < 1 || newH < 1) return;
+    final oldW = doc.width;
+    final oldH = doc.height;
+    if (newW == oldW && newH == oldH) return;
+    if (transforming) cancelTransform();
+    undo.push(UndoStack.capture(doc, changedLayers: const []));
+    final dx = ((newW - oldW) * (align.x + 1) / 2).round();
+    final dy = ((newH - oldH) * (align.y + 1) / 2).round();
+    doc.width = newW;
+    doc.height = newH;
+    for (final f in doc.frames) {
+      for (final l in f.layers) {
+        l.raster = resample
+            ? l.raster.resized(newW, newH)
+            : (Raster(newW, newH)..composite(l.raster, dx: dx, dy: dy));
+        l.bump();
+      }
+    }
+    selection = null;
+    selectionBoundary = [];
+    fitView();
+    _afterCommit();
+  }
+
   void renameLayer(String name) {
     doc.activeLayer.name = name;
     _markDirty();
@@ -1658,10 +1798,36 @@ class EditorController extends ChangeNotifier {
 
   void _captureTimelapse() {
     if (!timelapseEnabled) return;
-    const w = 480;
-    final h = (doc.height * w / doc.width).round().clamp(1, 4096);
-    timelapseFrames.add(compositeScaled(_layerTuples(), w, h, white: true));
-    if (timelapseFrames.length > 900) timelapseFrames.removeAt(0);
+    _timelapseTimer?.cancel();
+    _timelapseTimer = Timer(const Duration(milliseconds: 120), _runTimelapse);
+  }
+
+  Future<void> _runTimelapse() async {
+    if (_disposed || !timelapseEnabled || _timelapseBusy) return;
+    _timelapseBusy = true;
+    try {
+      const w = 480;
+      final h = (doc.height * w / doc.width).round().clamp(1, 4096);
+      final layers = [
+        for (final l in doc.frame.layers)
+          (
+            raster: l.visible ? l.raster.clone() : l.raster,
+            opacity: l.opacity,
+            mode: l.blend,
+            visible: l.visible,
+            clipped: l.clipped,
+          ),
+      ];
+      final frame = await compute(
+        _timelapseJob,
+        (layers, w, h),
+      );
+      if (_disposed) return;
+      timelapseFrames.add(frame);
+      if (timelapseFrames.length > 900) timelapseFrames.removeAt(0);
+    } finally {
+      _timelapseBusy = false;
+    }
   }
 
   /// Saves the project if there are unsaved changes. Saves run one at a time,
@@ -1767,9 +1933,19 @@ class EditorController extends ChangeNotifier {
     _disposed = true;
     _playTimer?.cancel();
     _saveTimer?.cancel();
+    _timelapseTimer?.cancel();
     // Flush unsaved work instead of dropping it with the timer.
     if (_dirty) unawaited(saveNow());
     strokeNotifier.dispose();
     super.dispose();
   }
 }
+
+Raster _timelapseJob(
+  (
+    List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>,
+    int,
+    int,
+  ) job,
+) =>
+    compositeScaled(job.$1, job.$2, job.$3, white: true);

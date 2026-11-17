@@ -86,12 +86,16 @@ class Raster {
   final int width;
   final int height;
   final Uint8List bytes;
+  int rev = 0;
 
   int get byteLength => bytes.length;
 
   Raster clone() => Raster.fromBytes(width, height, Uint8List.fromList(bytes));
 
-  void clear() => bytes.fillRange(0, bytes.length, 0);
+  void clear() {
+    rev++;
+    bytes.fillRange(0, bytes.length, 0);
+  }
 
   bool inBounds(int x, int y) => x >= 0 && y >= 0 && x < width && y < height;
 
@@ -99,6 +103,7 @@ class Raster {
 
   void setPixel(int x, int y, int r, int g, int b, int a) {
     if (!inBounds(x, y)) return;
+    rev++;
     final i = idx(x, y);
     bytes[i] = r;
     bytes[i + 1] = g;
@@ -110,6 +115,7 @@ class Raster {
   void blendPixel(int x, int y, int r, int g, int b, int a,
       {bool erase = false, double opacity = 1}) {
     if (a == 0 || !inBounds(x, y)) return;
+    rev++;
     _blendPixelAt(idx(x, y), r, g, b, a, erase: erase, opacity: opacity);
   }
 
@@ -264,6 +270,7 @@ class Raster {
       if (y1 > mask.height - dy) y1 = mask.height - dy;
     }
     if (x0 >= x1 || y0 >= y1) return;
+    rev++;
 
     final srcBytes = src.bytes;
     final dstBytes = bytes;
@@ -355,19 +362,74 @@ class Raster {
   Future<ui.Image> toUiImage() async {
     final len = bytes.length;
     final premul = Uint8List(len);
-    for (var i = 0; i < len; i += 4) {
-      final a = bytes[i + 3];
-      if (a == 0) continue;
-      if (a == 255) {
-        premul[i] = bytes[i];
-        premul[i + 1] = bytes[i + 1];
-        premul[i + 2] = bytes[i + 2];
-        premul[i + 3] = 255;
-      } else {
-        premul[i] = (bytes[i] * a * 32897) >> 23;
-        premul[i + 1] = (bytes[i + 1] * a * 32897) >> 23;
-        premul[i + 2] = (bytes[i + 2] * a * 32897) >> 23;
-        premul[i + 3] = a;
+    if (Endian.host == Endian.little && len >= 4 && (bytes.offsetInBytes & 3) == 0) {
+      final src32 = Uint32List.view(bytes.buffer, bytes.offsetInBytes, len >> 2);
+      final dst32 = Uint32List.view(premul.buffer, 0, len >> 2);
+      final n = src32.length;
+      var i = 0;
+      // Skip 2 transparent pixels at a time when aligned on empty regions.
+      if ((bytes.offsetInBytes & 7) == 0 && n >= 2) {
+        final src64 = Uint64List.view(bytes.buffer, bytes.offsetInBytes, n >> 1);
+        final pairs = src64.length;
+        for (var k = 0; k < pairs; k++) {
+          final v64 = src64[k];
+          if (v64 == 0) continue;
+          final idx0 = k << 1;
+          final p0 = src32[idx0];
+          final a0 = p0 >>> 24;
+          if (a0 == 255) {
+            dst32[idx0] = p0;
+          } else if (a0 != 0) {
+            final b = idx0 << 2;
+            premul[b] = (bytes[b] * a0 * 32897) >> 23;
+            premul[b + 1] = (bytes[b + 1] * a0 * 32897) >> 23;
+            premul[b + 2] = (bytes[b + 2] * a0 * 32897) >> 23;
+            premul[b + 3] = a0;
+          }
+          final idx1 = idx0 + 1;
+          final p1 = src32[idx1];
+          final a1 = p1 >>> 24;
+          if (a1 == 255) {
+            dst32[idx1] = p1;
+          } else if (a1 != 0) {
+            final b = idx1 << 2;
+            premul[b] = (bytes[b] * a1 * 32897) >> 23;
+            premul[b + 1] = (bytes[b + 1] * a1 * 32897) >> 23;
+            premul[b + 2] = (bytes[b + 2] * a1 * 32897) >> 23;
+            premul[b + 3] = a1;
+          }
+        }
+        i = pairs << 1;
+      }
+      for (; i < n; i++) {
+        final p = src32[i];
+        if (p == 0) continue;
+        final a = p >>> 24;
+        if (a == 255) {
+          dst32[i] = p;
+        } else if (a != 0) {
+          final b = i << 2;
+          premul[b] = (bytes[b] * a * 32897) >> 23;
+          premul[b + 1] = (bytes[b + 1] * a * 32897) >> 23;
+          premul[b + 2] = (bytes[b + 2] * a * 32897) >> 23;
+          premul[b + 3] = a;
+        }
+      }
+    } else {
+      for (var i = 0; i < len; i += 4) {
+        final a = bytes[i + 3];
+        if (a == 0) continue;
+        if (a == 255) {
+          premul[i] = bytes[i];
+          premul[i + 1] = bytes[i + 1];
+          premul[i + 2] = bytes[i + 2];
+          premul[i + 3] = 255;
+        } else {
+          premul[i] = (bytes[i] * a * 32897) >> 23;
+          premul[i + 1] = (bytes[i + 1] * a * 32897) >> 23;
+          premul[i + 2] = (bytes[i + 2] * a * 32897) >> 23;
+          premul[i + 3] = a;
+        }
       }
     }
     return decodeImageFromPixels(

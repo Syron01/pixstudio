@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
@@ -83,26 +82,33 @@ class ProjectStore {
     return File('${dir.path}/$id/thumb.png');
   }
 
-  final Map<String, ({int version, int identity, int hash, List<int> png})>
+  final Map<String, ({int version, int identity, int rev, List<int> png})>
       _pngCache = {};
 
-  static int _rasterHash(Uint8List bytes) {
-    final len = bytes.length;
-    var h = 0x811c9dc5 ^ len;
-    if (bytes.offsetInBytes & 3 == 0 && len >= 4) {
-      final words = Uint32List.view(bytes.buffer, bytes.offsetInBytes, len >> 2);
-      for (var i = 0; i < words.length; i++) {
-        h = ((h ^ words[i]) * 0x01000193) & 0x7fffffff;
+  static List<List<String>> _layerFileNames(PaintDocument doc) {
+    final idCounts = <String, int>{};
+    for (final f in doc.frames) {
+      for (final l in f.layers) {
+        idCounts[l.id] = (idCounts[l.id] ?? 0) + 1;
       }
-      for (var i = (len & ~3); i < len; i++) {
-        h = ((h ^ bytes[i]) * 0x01000193) & 0x7fffffff;
-      }
-      return h;
     }
-    for (var i = 0; i < len; i++) {
-      h = ((h ^ bytes[i]) * 0x01000193) & 0x7fffffff;
-    }
-    return h;
+    final used = <String>{};
+    return [
+      for (var fi = 0; fi < doc.frames.length; fi++)
+        [
+          for (var li = 0; li < doc.frames[fi].layers.length; li++)
+            () {
+              final id = doc.frames[fi].layers[li].id;
+              var name =
+                  (idCounts[id] ?? 0) > 1 ? 'f${fi}_$id.png' : '$id.png';
+              if (!used.add(name)) {
+                name = 'f${fi}_${li}_$id.png';
+                used.add(name);
+              }
+              return name;
+            }()
+        ]
+    ];
   }
 
   /// Writes the project. Layer pixel snapshots and metadata are captured
@@ -110,12 +116,13 @@ class ProjectStore {
   /// consistent state of [doc], while heavy PNG/ZIP encoding runs off the
   /// UI thread via [compute]. Unchanged layers reuse cached PNG bytes.
   Future<void> save(PaintDocument doc, String id, {Raster? thumbnail}) async {
+    final fileNames = _layerFileNames(doc);
     final layers = <({
       String key,
-      String id,
+      String file,
       int version,
       int identity,
-      int hash,
+      int rev,
       int width,
       int height,
       Uint8List? rawBytes,
@@ -123,21 +130,23 @@ class ProjectStore {
     })>[];
     for (var fi = 0; fi < doc.frames.length; fi++) {
       final f = doc.frames[fi];
-      for (final l in f.layers) {
-        final cacheKey = '$id:$fi:${l.id}';
+      for (var li = 0; li < f.layers.length; li++) {
+        final l = f.layers[li];
+        final fileName = fileNames[fi][li];
+        final cacheKey = '$id:$fi:$li:${l.id}';
         final ident = identityHashCode(l.raster);
-        final hash = _rasterHash(l.raster.bytes);
+        final rrev = l.raster.rev;
         final hit = _pngCache[cacheKey];
         if (hit != null &&
             hit.version == l.version &&
             hit.identity == ident &&
-            hit.hash == hash) {
+            hit.rev == rrev) {
           layers.add((
             key: cacheKey,
-            id: l.id,
+            file: fileName,
             version: l.version,
             identity: ident,
-            hash: hash,
+            rev: rrev,
             width: l.raster.width,
             height: l.raster.height,
             rawBytes: null,
@@ -146,10 +155,10 @@ class ProjectStore {
         } else {
           layers.add((
             key: cacheKey,
-            id: l.id,
+            file: fileName,
             version: l.version,
             identity: ident,
-            hash: hash,
+            rev: rrev,
             width: l.raster.width,
             height: l.raster.height,
             rawBytes: Uint8List.fromList(l.raster.bytes),
@@ -159,7 +168,7 @@ class ProjectStore {
       }
     }
 
-    final manifest = _manifestJson(doc);
+    final manifest = _manifestJson(doc, fileNames);
     final meta = utf8.encode(jsonEncode(ProjectMeta(
       id: id,
       name: doc.name,
@@ -188,7 +197,7 @@ class ProjectStore {
       _pngCache[item.key] = (
         version: item.version,
         identity: item.identity,
-        hash: item.hash,
+        rev: item.rev,
         png: item.png,
       );
     }
@@ -206,17 +215,17 @@ class ProjectStore {
   static ({
     List<int> zip,
     List<int>? thumbBytes,
-    List<({String key, int version, int identity, int hash, List<int> png})>
+    List<({String key, int version, int identity, int rev, List<int> png})>
         newPngs,
   }) _encodeSaveJob(
     ({
       String manifest,
       List<({
         String key,
-        String id,
+        String file,
         int version,
         int identity,
-        int hash,
+        int rev,
         int width,
         int height,
         Uint8List? rawBytes,
@@ -229,8 +238,13 @@ class ProjectStore {
     final manifestBytes = utf8.encode(job.manifest);
     archive.addFile(
         ArchiveFile('manifest.json', manifestBytes.length, manifestBytes));
-    final newPngs =
-        <({String key, int version, int identity, int hash, List<int> png})>[];
+    final newPngs = <({
+      String key,
+      int version,
+      int identity,
+      int rev,
+      List<int> png
+    })>[];
     for (final l in job.layers) {
       final png = l.cachedPng ??
           Raster.fromBytes(l.width, l.height, l.rawBytes!).encodePng();
@@ -239,11 +253,11 @@ class ProjectStore {
           key: l.key,
           version: l.version,
           identity: l.identity,
-          hash: l.hash,
+          rev: l.rev,
           png: png,
         ));
       }
-      archive.addFile(ArchiveFile('${l.id}.png', png.length, png));
+      archive.addFile(ArchiveFile(l.file, png.length, png));
     }
     final zip = ZipEncoder().encode(archive);
     final thumbBytes = job.thumb == null
@@ -254,31 +268,34 @@ class ProjectStore {
     return (zip: zip, thumbBytes: thumbBytes, newPngs: newPngs);
   }
 
-  static String _manifestJson(PaintDocument doc) {
+  static String _manifestJson(
+      PaintDocument doc, List<List<String>> fileNames) {
     final manifest = <String, dynamic>{
       'name': doc.name,
       'width': doc.width,
       'height': doc.height,
       'created': doc.created.millisecondsSinceEpoch,
       'frameIndex': doc.frameIndex,
-      'frames': doc.frames
-          .map((f) => {
-                'activeIndex': f.activeIndex,
-                'layers': f.layers
-                    .map((l) => {
-                          'id': l.id,
-                          'name': l.name,
-                          'opacity': l.opacity,
-                          'blend': l.blend.index,
-                          'visible': l.visible,
-                          'locked': l.locked,
-                          'alphaLock': l.alphaLock,
-                          'clipped': l.clipped,
-                          'file': '${l.id}.png',
-                        })
-                    .toList(),
-              })
-          .toList(),
+      'frames': [
+        for (var fi = 0; fi < doc.frames.length; fi++)
+          {
+            'activeIndex': doc.frames[fi].activeIndex,
+            'layers': [
+              for (var li = 0; li < doc.frames[fi].layers.length; li++)
+                {
+                  'id': doc.frames[fi].layers[li].id,
+                  'name': doc.frames[fi].layers[li].name,
+                  'opacity': doc.frames[fi].layers[li].opacity,
+                  'blend': doc.frames[fi].layers[li].blend.index,
+                  'visible': doc.frames[fi].layers[li].visible,
+                  'locked': doc.frames[fi].layers[li].locked,
+                  'alphaLock': doc.frames[fi].layers[li].alphaLock,
+                  'clipped': doc.frames[fi].layers[li].clipped,
+                  'file': fileNames[fi][li],
+                }
+            ],
+          }
+      ],
     };
     return jsonEncode(manifest);
   }

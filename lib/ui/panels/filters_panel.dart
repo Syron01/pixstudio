@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -308,7 +309,21 @@ class _FxDockState extends State<FxDock> {
       _previews = [];
       _loading = true;
     });
-    Raster small = widget.c.composite(white: true).resized(_thumbSize, _thumbSize);
+    Raster small = compositeScaled(
+      [
+        for (final l in widget.c.doc.layers)
+          (
+            raster: l.raster,
+            opacity: l.opacity,
+            mode: l.blend,
+            visible: l.visible,
+            clipped: l.clipped,
+          ),
+      ],
+      _thumbSize,
+      _thumbSize,
+      white: true,
+    );
     int nonWhite = 0;
     for (var i = 0; i < small.bytes.length; i += 4) {
       final r = small.bytes[i];
@@ -403,34 +418,83 @@ class _FxDockState extends State<FxDock> {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
+    final screen = MediaQuery.sizeOf(context);
+    final isOpen = _selected != null;
+    final dockHeight = math.min(
+      isOpen ? 340.0 : kFxDockHeight,
+      screen.height * 0.48,
+    );
+    final isDesktop = screen.width >= 800;
     return Material(
       type: MaterialType.transparency,
-      child: Container(
-        height: kFxDockHeight,
-        decoration: BoxDecoration(
-          color: t.panel,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(18)),
-          border: Border(top: BorderSide(color: t.panelBorder)),
-          boxShadow: const [
-            BoxShadow(
-                color: Color(0x44000000), blurRadius: 12, offset: Offset(0, -3)),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            _header(t),
-            _tabs(t),
-            Expanded(
-              child: _selected == null
-                  ? _previewsRow(t)
-                  : SingleChildScrollView(
-                      physics: const BouncingScrollPhysics(),
-                      padding: const EdgeInsets.fromLTRB(12, 6, 12, 12),
-                      child: _settings(context, t, _selected!),
-                    ),
+      child: Align(
+        alignment: Alignment.bottomCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: isDesktop ? 680 : double.infinity,
+          ),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOut,
+            height: dockHeight,
+            decoration: BoxDecoration(
+              color: t.panel,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(18)),
+              border: Border.all(color: t.panelBorder),
+              boxShadow: const [
+                BoxShadow(
+                    color: Color(0x44000000),
+                    blurRadius: 12,
+                    offset: Offset(0, -3)),
+              ],
             ),
-          ],
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _header(t),
+                _tabs(t),
+                Expanded(
+                  child: !isOpen
+                      ? _previewsRow(t)
+                      : Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                physics: const BouncingScrollPhysics(),
+                                padding:
+                                    const EdgeInsets.fromLTRB(12, 6, 12, 8),
+                                child: _settings(context, t, _selected!),
+                              ),
+                            ),
+                            Padding(
+                              padding:
+                                  const EdgeInsets.fromLTRB(12, 6, 12, 10),
+                              child: Wrap(
+                                alignment: WrapAlignment.end,
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  PxPill(
+                                    label: tr(context, 'Cancel'),
+                                    filled: false,
+                                    onTap: _cancel,
+                                  ),
+                                  PxPill(
+                                    label: tr(context, 'Apply'),
+                                    icon: Icons.check,
+                                    onTap: _apply,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -477,7 +541,7 @@ class _FxDockState extends State<FxDock> {
 
   Widget _tabs(PxTokens t) {
     return SizedBox(
-      height: 40,
+      height: 44,
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
@@ -495,21 +559,24 @@ class _FxDockState extends State<FxDock> {
 
   Widget _catChip(PxTokens t, int i) {
     final sel = i == _cat;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => _pickCat(i),
-      child: Container(
-        constraints: const BoxConstraints(minHeight: 40),
-        alignment: Alignment.center,
-        padding: const EdgeInsets.symmetric(horizontal: 16),
-        decoration: BoxDecoration(
-          color: sel ? t.accent : t.well,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          tr(context, _groups[i].$1),
-          style: Px.body(context, 13,
-              weight: FontWeight.w600, color: sel ? t.onAccent : t.text),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => _pickCat(i),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          alignment: Alignment.center,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          decoration: BoxDecoration(
+            color: sel ? t.accent : t.well,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            tr(context, _groups[i].$1),
+            style: Px.body(context, 13,
+                weight: FontWeight.w600, color: sel ? t.onAccent : t.text),
+          ),
         ),
       ),
     );
@@ -538,49 +605,56 @@ class _FxDockState extends State<FxDock> {
 
   Widget _thumbCell(PxTokens t, String name, int i) {
     final sel = _selected == name;
+    final label = tr(context, _labels[name]!);
     return RepaintBoundary(
       child: Padding(
         padding: const EdgeInsets.only(right: 8),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _tap(name),
-          child: SizedBox(
-            width: _thumbSize + 12,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    color: sel ? t.well : Colors.transparent,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: Container(
-                    width: _thumbSize.toDouble(),
-                    height: _thumbSize.toDouble(),
-                    clipBehavior: Clip.antiAlias,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(8),
+        child: Tooltip(
+          message: label,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _tap(name),
+              child: SizedBox(
+                width: _thumbSize + 12,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: sel ? t.well : Colors.transparent,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Container(
+                        width: _thumbSize.toDouble(),
+                        height: _thumbSize.toDouble(),
+                        clipBehavior: Clip.antiAlias,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: CustomPaint(
+                          painter: const CheckerPainter(cell: 8),
+                          child: i < _previews.length
+                              ? RawImage(image: _previews[i], fit: BoxFit.cover)
+                              : const SizedBox.expand(),
+                        ),
+                      ),
                     ),
-                    child: CustomPaint(
-                      painter: const CheckerPainter(cell: 8),
-                      child: i < _previews.length
-                          ? RawImage(image: _previews[i], fit: BoxFit.cover)
-                          : const SizedBox.expand(),
+                    const SizedBox(height: 5),
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: Px.body(context, 11,
+                          color: sel ? t.accent : t.text,
+                          weight: sel ? FontWeight.w700 : FontWeight.w500),
                     ),
-                  ),
+                  ],
                 ),
-                const SizedBox(height: 5),
-                Text(
-                  tr(context, _labels[name]!),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: Px.body(context, 11,
-                      color: sel ? t.accent : t.text,
-                      weight: sel ? FontWeight.w700 : FontWeight.w500),
-                ),
-              ],
+              ),
             ),
           ),
         ),
@@ -622,27 +696,30 @@ class _FxDockState extends State<FxDock> {
                   color: t.panel,
                   borderRadius: BorderRadius.circular(999),
                   clipBehavior: Clip.antiAlias,
-                  child: InkWell(
-                    onTap: () => _resetParams(name),
-                    child: Container(
-                      constraints: const BoxConstraints(minHeight: 40),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      alignment: Alignment.center,
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: t.panelBorder),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.refresh_rounded, size: 15, color: t.text),
-                          const SizedBox(width: 5),
-                          Text(
-                            tr(context, 'Reset params'),
-                            style: Px.body(context, 12,
-                                weight: FontWeight.w600, color: t.text),
-                          ),
-                        ],
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: InkWell(
+                      onTap: () => _resetParams(name),
+                      child: Container(
+                        constraints: const BoxConstraints(minHeight: 44),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: t.panelBorder),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.refresh_rounded, size: 15, color: t.text),
+                            const SizedBox(width: 5),
+                            Text(
+                              tr(context, 'Reset params'),
+                              style: Px.body(context, 12,
+                                  weight: FontWeight.w600, color: t.text),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -682,23 +759,6 @@ class _FxDockState extends State<FxDock> {
                 ),
               ),
             ),
-          Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              PxPill(
-                label: tr(context, 'Cancel'),
-                filled: false,
-                onTap: _cancel,
-              ),
-              PxPill(
-                label: tr(context, 'Apply'),
-                icon: Icons.check,
-                onTap: _apply,
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -715,31 +775,34 @@ class _FxDockState extends State<FxDock> {
         color: t.panel,
         borderRadius: BorderRadius.circular(999),
         clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => _pickHue(context, key, params),
-          child: Container(
-            constraints: const BoxConstraints(minHeight: 40),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(color: t.panelBorder),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 18,
-                  height: 18,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: color,
-                    border: Border.all(color: t.panelBorder),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: InkWell(
+            onTap: () => _pickHue(context, key, params),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: t.panelBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 18,
+                    height: 18,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: color,
+                      border: Border.all(color: t.panelBorder),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(hex,
-                    style: Px.body(context, 12, weight: FontWeight.w600)),
-              ],
+                  const SizedBox(width: 8),
+                  Text(hex,
+                      style: Px.body(context, 12, weight: FontWeight.w600)),
+                ],
+              ),
             ),
           ),
         ),
@@ -753,57 +816,127 @@ class _FxDockState extends State<FxDock> {
     final hsv = ColorX.rgbToHsv((initial.r * 255).round(),
         (initial.g * 255).round(), (initial.b * 255).round());
     var hue = hsv[0];
+    var sat = hsv[1];
+    var val = hsv[2];
     final result = await showPxDialog<Color>(
       context,
       StatefulBuilder(
         builder: (context, setDialogState) {
           final t = Px.of(context);
-          final preview = ColorX.fromHsv(hue, hsv[1], hsv[2]);
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(tr(context, 'Hue'),
-                  style: Px.display(context, 16, weight: FontWeight.w500)),
-              const SizedBox(height: 12),
-              Container(
-                height: 44,
-                width: double.infinity,
-                decoration: BoxDecoration(
-                  color: preview,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: t.panelBorder),
+          final preview = ColorX.fromHsv(hue, sat, val);
+          final hex = ColorX.toHex(preview);
+          final onPreview =
+              preview.computeLuminance() > 0.45 ? Colors.black : Colors.white;
+          return SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(tr(context, 'Color'),
+                    style: Px.display(context, 16, weight: FontWeight.w500)),
+                const SizedBox(height: 12),
+                Container(
+                  height: 40,
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  alignment: Alignment.centerLeft,
+                  decoration: BoxDecoration(
+                    color: preview,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: t.panelBorder),
+                  ),
+                  child: Text(
+                    hex,
+                    style: Px.body(context, 13,
+                        weight: FontWeight.w700, color: onPreview),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              PxSlider(
-                label: tr(context, 'Hue'),
-                value: hue,
-                min: 0,
-                max: 360,
-                format: (v) => '${v.round()}°',
-                onChanged: (v) => setDialogState(() => hue = v),
-              ),
-              const SizedBox(height: 14),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  PxPill(
-                    label: tr(context, 'Cancel'),
-                    small: true,
-                    filled: false,
-                    onTap: () => Navigator.of(context).pop(),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 168,
+                  width: double.infinity,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      void updateSv(Offset local) {
+                        setDialogState(() {
+                          sat = (local.dx / box.maxWidth).clamp(0.0, 1.0);
+                          val = (1.0 - local.dy / box.maxHeight).clamp(0.0, 1.0);
+                        });
+                      }
+
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.precise,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanDown: (d) => updateSv(d.localPosition),
+                          onPanUpdate: (d) => updateSv(d.localPosition),
+                          child: CustomPaint(
+                            size: Size(box.maxWidth, box.maxHeight),
+                            painter: _SvSquarePainter(
+                                hue, sat, val, preview, t.panelBorder),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                  const SizedBox(width: 8),
-                  PxPill(
-                    label: tr(context, 'Apply'),
-                    small: true,
-                    onTap: () => Navigator.of(context)
-                        .pop(ColorX.fromHsv(hue, hsv[1], hsv[2])),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(tr(context, 'Hue'), style: Px.body(context, 13)),
+                    Text('${hue.round()}°',
+                        style: Px.body(context, 12, color: t.muted)),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                SizedBox(
+                  height: 28,
+                  width: double.infinity,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      void updateHue(Offset local) {
+                        setDialogState(() {
+                          hue = (local.dx / box.maxWidth).clamp(0.0, 1.0) * 360;
+                        });
+                      }
+
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.precise,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onPanDown: (d) => updateHue(d.localPosition),
+                          onPanUpdate: (d) => updateHue(d.localPosition),
+                          child: CustomPaint(
+                            size: Size(box.maxWidth, box.maxHeight),
+                            painter: _HueBarPainter(hue, t.panelBorder),
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                ],
-              ),
-            ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    PxPill(
+                      label: tr(context, 'Cancel'),
+                      small: true,
+                      filled: false,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 8),
+                    PxPill(
+                      label: tr(context, 'Apply'),
+                      small: true,
+                      onTap: () => Navigator.of(context)
+                          .pop(ColorX.fromHsv(hue, sat, val)),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           );
         },
       ),
@@ -812,4 +945,114 @@ class _FxDockState extends State<FxDock> {
       setState(() => params[key] = result.toARGB32().toDouble());
     }
   }
+}
+
+class _SvSquarePainter extends CustomPainter {
+  const _SvSquarePainter(
+      this.hue, this.sat, this.val, this.color, this.borderColor);
+
+  final double hue;
+  final double sat;
+  final double val;
+  final Color color;
+  final Color borderColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(12));
+    final hueColor = ColorX.fromHsv(hue, 1, 1);
+
+    canvas.save();
+    canvas.clipRRect(rrect);
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.centerLeft,
+          end: Alignment.centerRight,
+          colors: [Colors.white, hueColor],
+        ).createShader(rect),
+    );
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Colors.black],
+        ).createShader(rect),
+    );
+    canvas.restore();
+
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = borderColor,
+    );
+
+    final pos = Offset(sat * size.width, (1 - val) * size.height);
+    canvas.drawCircle(
+        pos, 9, Paint()..color = Colors.black.withValues(alpha: 0.3));
+    canvas.drawCircle(pos, 7, Paint()..color = color);
+    canvas.drawCircle(
+      pos,
+      7,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2
+        ..color = Colors.white,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SvSquarePainter old) =>
+      old.hue != hue ||
+      old.sat != sat ||
+      old.val != val ||
+      old.color != color ||
+      old.borderColor != borderColor;
+}
+
+class _HueBarPainter extends CustomPainter {
+  const _HueBarPainter(this.hue, this.borderColor);
+
+  final double hue;
+  final Color borderColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(999));
+    final colors = [
+      for (var i = 0; i <= 360; i += 30)
+        ColorX.fromHsv((i % 360).toDouble(), 1, 1),
+    ];
+    canvas.drawRRect(
+      rrect,
+      Paint()..shader = LinearGradient(colors: colors).createShader(rect),
+    );
+    canvas.drawRRect(
+      rrect,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..color = borderColor,
+    );
+
+    final x = ((hue / 360.0).clamp(0.0, 1.0)) * size.width;
+    final center = Offset(x.clamp(size.height / 2, size.width - size.height / 2),
+        size.height / 2);
+    final hueColor = ColorX.fromHsv(hue, 1, 1);
+    canvas.drawCircle(
+        center, 11, Paint()..color = Colors.black.withValues(alpha: 0.25));
+    canvas.drawCircle(center, 9, Paint()..color = Colors.white);
+    canvas.drawCircle(center, 6.5, Paint()..color = hueColor);
+  }
+
+  @override
+  bool shouldRepaint(_HueBarPainter old) =>
+      old.hue != hue || old.borderColor != borderColor;
 }

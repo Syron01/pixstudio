@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show Listenable, ValueListenable;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -34,10 +35,48 @@ const double _kQuickShapeMoveSlop = 4.5;
 enum _RulerDragMode { none, center, radiusX, radiusY }
 
 class _ImgCache {
-  _ImgCache(this.version);
-  int version;
+  _ImgCache(this.latestVersion, this.latestRaster)
+      : width = latestRaster.width,
+        height = latestRaster.height;
+  int latestVersion;
+  Raster latestRaster;
+  int width;
+  int height;
+  int decodedVersion = -1;
+  int? inFlightVersion;
+  int decodeGen = 0;
   ui.Image? image;
-  bool loading = false;
+}
+
+class _PendingCommit {
+  _PendingCommit({
+    required this.layerId,
+    required this.targetVersion,
+    required this.dabs,
+    required this.brush,
+  });
+
+  final String layerId;
+  int targetVersion;
+  final List<Dab> dabs;
+  final BrushDef brush;
+}
+
+/// Reusable typed-data scratch buffers for `Canvas.drawRawAtlas` so 120Hz
+/// stroke rendering performs zero per-frame List/RSTransform/Rect allocations.
+class _DabAtlasScratch {
+  int _capacity = 0;
+  Float32List _rst = Float32List(0);
+  Float32List _rects = Float32List(0);
+  Int32List _colors = Int32List(0);
+
+  void ensureCapacity(int count) {
+    if (count <= _capacity) return;
+    _capacity = math.max(256, count * 2);
+    _rst = Float32List(_capacity * 4);
+    _rects = Float32List(_capacity * 4);
+    _colors = Int32List(_capacity);
+  }
 }
 
 class _OnionCache {
@@ -64,6 +103,9 @@ class _CanvasViewState extends State<CanvasView>
   late final Ticker _ants;
   int _antPhase = 0;
   final Map<int, Offset> _pointers = {};
+  final Map<int, Offset> _lastPtrPos = {};
+  final Map<int, int> _lastPtrMicros = {};
+  final Map<int, double> _smoothedVelPressure = {};
   bool _drawing = false;
   bool _navigating = false;
   bool _touchPanning = false;
@@ -87,13 +129,14 @@ class _CanvasViewState extends State<CanvasView>
   Color? _prePickColor;
   Offset? _loupeAt;
   _RulerDragMode _rulerDrag = _RulerDragMode.none;
-  Offset? _cursorPos;
 
-  // Zero-flicker seamless layer commit state
-  String? _pendingCommitLayerId;
-  int? _pendingCommitVersion;
-  List<Dab>? _pendingCommitDabs;
-  BrushDef? _pendingCommitBrush;
+  final ValueNotifier<Offset?> _cursorNotifier = ValueNotifier<Offset?>(null);
+  late Listenable _repaintListenable;
+  final _DabAtlasScratch _atlasScratch = _DabAtlasScratch();
+
+  // Zero-flicker queue of committed strokes awaiting raster->ui.Image decode
+  final List<_PendingCommit> _pendingCommits = [];
+  int _lastUndoCount = 0;
 
   EditorController get c => widget.c;
 
@@ -111,8 +154,9 @@ class _CanvasViewState extends State<CanvasView>
     if (c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty) {
       _ants.start();
     }
+    _lastUndoCount = c.undo.undoCount;
+    _repaintListenable = Listenable.merge([c.strokeNotifier, _cursorNotifier]);
     c.addListener(_onController);
-    c.strokeNotifier.addListener(_onStrokeUpdate);
     _makeChecker();
     // Prewarm sprite for current brush
     final sprite = getSprite(c.brush, c.brushSize);
@@ -122,8 +166,19 @@ class _CanvasViewState extends State<CanvasView>
     });
   }
 
-  void _onStrokeUpdate() {
-    if (mounted) setState(() {});
+  @override
+  void didUpdateWidget(covariant CanvasView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.c != widget.c) {
+      oldWidget.c.removeListener(_onController);
+      _lastUndoCount = widget.c.undo.undoCount;
+      _repaintListenable = Listenable.merge([
+        widget.c.strokeNotifier,
+        _cursorNotifier,
+      ]);
+      widget.c.addListener(_onController);
+      _pruneDeadCaches();
+    }
   }
 
   Future<void> _makeChecker() async {
@@ -149,7 +204,17 @@ class _CanvasViewState extends State<CanvasView>
   }
 
   void _onController() {
-    final hasSelect = c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty;
+    final curUndo = c.undo.undoCount;
+    if (curUndo < _lastUndoCount) {
+      // An undo occurred: discard uncommitted overlay dabs immediately so
+      // undone strokes don't linger while the restored raster decodes.
+      _pendingCommits.clear();
+    }
+    _lastUndoCount = curUndo;
+    _pruneDeadCaches();
+
+    final hasSelect =
+        c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty;
     if (hasSelect && !_ants.isActive) {
       _ants.start();
     } else if (!hasSelect && _ants.isActive) {
@@ -158,13 +223,34 @@ class _CanvasViewState extends State<CanvasView>
     if (mounted) setState(() {});
   }
 
+  void _pruneDeadCaches() {
+    final liveIds = <String>{
+      for (final f in c.doc.frames)
+        for (final l in f.layers) l.id,
+      if (c.transforming) '__tf',
+    };
+    _layers.removeWhere((id, cache) {
+      if (liveIds.contains(id)) return false;
+      _disposeImageDeferred(cache.image);
+      cache.image = null;
+      return true;
+    });
+    _onion.removeWhere((frameIdx, cache) {
+      if (frameIdx >= 0 && frameIdx < c.doc.frames.length) return false;
+      _disposeImageDeferred(cache.image);
+      cache.image = null;
+      return true;
+    });
+    _pendingCommits.removeWhere((e) => !liveIds.contains(e.layerId));
+  }
+
   @override
   void dispose() {
     _ants.dispose();
     _pressTimer?.cancel();
     _quickShapeTimer?.cancel();
     c.removeListener(_onController);
-    c.strokeNotifier.removeListener(_onStrokeUpdate);
+    _cursorNotifier.dispose();
     for (final entry in _layers.values) {
       entry.image?.dispose();
     }
@@ -182,41 +268,61 @@ class _CanvasViewState extends State<CanvasView>
 
   ui.Image? _layerImage(PaintLayer l) {
     var cache = _layers[l.id];
-    if (cache != null && cache.version == l.version && cache.image != null) {
+    if (cache == null) {
+      cache = _ImgCache(l.version, l.raster);
+      _layers[l.id] = cache;
+    } else {
+      final sizeChanged =
+          l.raster.width != cache.width || l.raster.height != cache.height;
+      cache.latestVersion = l.version;
+      cache.latestRaster = l.raster;
+      if (sizeChanged) {
+        cache.width = l.raster.width;
+        cache.height = l.raster.height;
+        cache.decodedVersion = -1;
+        cache.inFlightVersion = null;
+        cache.decodeGen++;
+        _disposeImageDeferred(cache.image);
+        cache.image = null;
+      }
+    }
+    if (cache.decodedVersion == l.version && cache.image != null) {
       return cache.image;
     }
-    if (cache == null) {
-      cache = _ImgCache(l.version);
-      _layers[l.id] = cache;
-    } else if (cache.version != l.version) {
-      cache.version = l.version;
-      cache.loading = false;
-    }
-    if (!cache.loading) {
-      cache.loading = true;
-      final requestedVersion = l.version;
-      l.raster.toUiImage().then((img) {
-        if (!mounted) {
-          img.dispose();
-          return;
-        }
-        if (cache != null && cache.version == requestedVersion) {
-          final old = cache.image;
-          cache.image = img;
-          cache.loading = false;
-          if (old != null && old != img) _disposeImageDeferred(old);
-          if (_pendingCommitLayerId == l.id &&
-              requestedVersion >= (_pendingCommitVersion ?? 0)) {
-            _pendingCommitDabs = null;
-            _pendingCommitBrush = null;
-          }
-          setState(() {});
-        } else {
-          img.dispose();
-        }
-      });
+    if (cache.inFlightVersion == null) {
+      _startLayerDecode(l.id, cache);
     }
     return cache.image;
+  }
+
+  void _startLayerDecode(String layerId, _ImgCache cache) {
+    final requestedVersion = cache.latestVersion;
+    final raster = cache.latestRaster;
+    final gen = cache.decodeGen;
+    cache.inFlightVersion = requestedVersion;
+    raster.toUiImage().then((img) {
+      if (!mounted || _layers[layerId] != cache || gen != cache.decodeGen) {
+        img.dispose();
+        return;
+      }
+      if (requestedVersion > cache.decodedVersion || cache.image == null) {
+        final old = cache.image;
+        cache.image = img;
+        cache.decodedVersion = requestedVersion;
+        if (old != null && old != img) _disposeImageDeferred(old);
+        _pendingCommits.removeWhere(
+          (e) =>
+              e.layerId == layerId && cache.decodedVersion >= e.targetVersion,
+        );
+      } else {
+        img.dispose();
+      }
+      cache.inFlightVersion = null;
+      if (cache.latestVersion != cache.decodedVersion) {
+        _startLayerDecode(layerId, cache);
+      }
+      setState(() {});
+    });
   }
 
   ui.Image? _spriteImage(DabSprite s) {
@@ -380,6 +486,9 @@ class _CanvasViewState extends State<CanvasView>
 
   void _down(PointerDownEvent e) {
     _pointers[e.pointer] = e.localPosition;
+    _lastPtrPos[e.pointer] = e.localPosition;
+    _lastPtrMicros[e.pointer] = e.timeStamp.inMicroseconds;
+    _smoothedVelPressure[e.pointer] = 0.68;
     if (_pointers.length == 1) {
       final canvas = c.screenToCanvas(e.localPosition);
       if (c.tool == ToolType.hand || _spaceDown || e.buttons == kSecondaryButton) {
@@ -397,7 +506,7 @@ class _CanvasViewState extends State<CanvasView>
           _updateRulerDrag(canvas);
         } else {
           _drawing = true;
-          _cursorPos = e.localPosition;
+          _cursorNotifier.value = e.localPosition;
           final pressure = _pressure(e);
           // Start stroke immediately with ZERO latency!
           c.pointerDown(canvas, pressure);
@@ -422,6 +531,7 @@ class _CanvasViewState extends State<CanvasView>
         final started = !_quickPicking;
         _abandonPress();
         _drawing = false;
+        _cursorNotifier.value = null;
         if (started) c.cancelStroke();
       }
       _touchPanning = false;
@@ -442,9 +552,61 @@ class _CanvasViewState extends State<CanvasView>
     }
   }
 
-  double _pressure(PointerEvent e) {
-    if (e.kind == PointerDeviceKind.mouse) return 0.6;
-    return e.pressure <= 0 ? 0.5 : e.pressure.clamp(0.0, 1.0);
+  double _pressure(PointerEvent e, {bool isMove = false}) {
+    if (e.kind == PointerDeviceKind.stylus ||
+        e.kind == PointerDeviceKind.invertedStylus) {
+      if (e.pressure <= 0) return 0.5;
+      final minP = e.pressureMin;
+      final maxP = e.pressureMax;
+      if (maxP > minP) {
+        return ((e.pressure - minP) / (maxP - minP))
+            .clamp(0.05, 1.0)
+            .toDouble();
+      }
+      return e.pressure.clamp(0.05, 1.0).toDouble();
+    }
+
+    final isVariableTouch = e.kind == PointerDeviceKind.touch &&
+        (e.pressureMax > 1.0 || (e.pressure > 0.0 && e.pressure < 1.0));
+    if (isVariableTouch) {
+      final minP = e.pressureMin;
+      final maxP = e.pressureMax;
+      if (maxP > minP) {
+        return ((e.pressure - minP) / (maxP - minP))
+            .clamp(0.05, 1.0)
+            .toDouble();
+      }
+      return e.pressure.clamp(0.05, 1.0).toDouble();
+    }
+
+    // Mouse and fixed-pressure touch devices: derive subtle, natural
+    // calligraphic velocity pressure (slow = ~0.82, fast flick = ~0.35),
+    // EMA-smoothed with alpha = 0.3 to prevent jitter.
+    final prevSmoothed = _smoothedVelPressure[e.pointer] ?? 0.68;
+    if (!isMove) return prevSmoothed;
+
+    final prevPos = _lastPtrPos[e.pointer];
+    final prevUs = _lastPtrMicros[e.pointer];
+    final curUs = e.timeStamp.inMicroseconds;
+    if (prevPos == null || prevUs == null) {
+      _lastPtrPos[e.pointer] = e.localPosition;
+      _lastPtrMicros[e.pointer] = curUs;
+      return prevSmoothed;
+    }
+    final dtUs = curUs - prevUs;
+    if (dtUs <= 0) {
+      _lastPtrPos[e.pointer] = e.localPosition;
+      return prevSmoothed;
+    }
+    final dist = (e.localPosition - prevPos).distance;
+    final speed = dist * 1e6 / dtUs;
+    final t = ((speed - 120.0) / (1800.0 - 120.0)).clamp(0.0, 1.0);
+    final target = 0.82 - (0.82 - 0.35) * t;
+    final smoothed = (prevSmoothed * 0.7 + target * 0.3).clamp(0.35, 0.82);
+    _lastPtrPos[e.pointer] = e.localPosition;
+    _lastPtrMicros[e.pointer] = curUs;
+    _smoothedVelPressure[e.pointer] = smoothed;
+    return smoothed;
   }
 
   void _move(PointerMoveEvent e) {
@@ -459,11 +621,16 @@ class _CanvasViewState extends State<CanvasView>
         _tapMoved = true;
       }
       c.pan += center - _lastCenter;
-      if (_lastDist > 0) c.zoomBy(dist / _lastDist, center);
+      if (_lastDist > 0 && dist > 0) {
+        final oldZoom = c.zoom;
+        c.zoom = (c.zoom * (dist / _lastDist)).clamp(0.02, 64.0);
+        c.pan = center + (c.pan - center) * (c.zoom / oldZoom);
+      }
       var dAngle = (angle - _lastAngle) * 180 / math.pi;
       if (dAngle > 180) dAngle -= 360;
       if (dAngle < -180) dAngle += 360;
       _rawRotation += dAngle;
+      final wasRotated = c.rotation.abs() >= 0.5;
       if (c.snapEnabled) {
         final mod = (_rawRotation % 90).abs();
         if (mod <= 3.0 || (90.0 - mod).abs() <= 3.0) {
@@ -474,22 +641,26 @@ class _CanvasViewState extends State<CanvasView>
       } else {
         c.rotation = _rawRotation;
       }
+      final isRotated = c.rotation.abs() >= 0.5;
       _lastCenter = center;
       _lastDist = dist;
       _lastAngle = angle;
-      c.notify();
+      c.strokeNotifier.value++;
+      if (wasRotated != isRotated) {
+        c.notify();
+      }
     } else if (_touchPanning) {
       c.pan += e.delta;
       _lastCenter = e.localPosition;
-      c.notify();
+      c.strokeNotifier.value++;
     } else if (_navigating) {
       c.pan += e.localPosition - _lastCenter;
       _lastCenter = e.localPosition;
-      c.notify();
+      c.strokeNotifier.value++;
     } else if (_rulerDrag != _RulerDragMode.none) {
       _updateRulerDrag(c.screenToCanvas(e.localPosition));
     } else if (_drawing) {
-      _cursorPos = e.localPosition;
+      _cursorNotifier.value = e.localPosition;
       final canvas = c.screenToCanvas(e.localPosition);
       if (_quickPicking) {
         _loupeAt = e.localPosition;
@@ -509,15 +680,19 @@ class _CanvasViewState extends State<CanvasView>
           _quickShapeAnchor = e.localPosition;
           _restartQuickShapeTimer();
         }
-        c.pointerMove(canvas, _pressure(e));
+        c.pointerMove(canvas, _pressure(e, isMove: true));
       }
     }
   }
 
   void _up(PointerUpEvent e) {
     _pointers.remove(e.pointer);
+    _lastPtrPos.remove(e.pointer);
+    _lastPtrMicros.remove(e.pointer);
+    _smoothedVelPressure.remove(e.pointer);
     if (_pointers.isEmpty) {
-      _cursorPos = null;
+      _cursorNotifier.value = null;
+      final wasNavigating = _navigating || _touchPanning;
       _touchPanning = false;
       _cancelQuickShapeTimer();
       if (_rulerDrag != _RulerDragMode.none) {
@@ -531,19 +706,35 @@ class _CanvasViewState extends State<CanvasView>
         if (_quickPicking) {
           _abandonPress();
         } else {
-          if (c.liveDabs.isNotEmpty && c.liveBrush != null) {
-            _pendingCommitLayerId = c.doc.activeLayer.id;
-            _pendingCommitVersion = c.doc.activeLayer.version + 1;
-            _pendingCommitDabs = List.of(c.liveDabs);
-            _pendingCommitBrush = c.liveBrush;
+          final hasLive = c.liveDabs.isNotEmpty && c.liveBrush != null;
+          final layer = c.doc.activeLayer;
+          final prevVersion = layer.version;
+          _PendingCommit? pending;
+          if (hasLive) {
+            pending = _PendingCommit(
+              layerId: layer.id,
+              targetVersion: prevVersion + 1,
+              dabs: List.of(c.liveDabs),
+              brush: c.liveBrush!,
+            );
+            _pendingCommits.add(pending);
           }
           c.pointerUp(at);
+          if (pending != null) {
+            if (layer.version > prevVersion) {
+              pending.targetVersion = layer.version;
+            } else {
+              _pendingCommits.remove(pending);
+            }
+          }
         }
       } else if (_gestureTap > 0 &&
           !_tapMoved &&
           DateTime.now().difference(_tapStart).inMilliseconds < 350) {
         if (_gestureTap == 2) c.undoAction();
         if (_gestureTap == 3) c.redoAction();
+      } else if (wasNavigating) {
+        c.notify();
       }
       _gestureTap = 0;
       _navigating = false;
@@ -555,8 +746,12 @@ class _CanvasViewState extends State<CanvasView>
 
   void _cancel(PointerCancelEvent e) {
     _pointers.remove(e.pointer);
+    _lastPtrPos.remove(e.pointer);
+    _lastPtrMicros.remove(e.pointer);
+    _smoothedVelPressure.remove(e.pointer);
     if (_pointers.isEmpty) {
-      _cursorPos = null;
+      _cursorNotifier.value = null;
+      final wasNavigating = _navigating || _touchPanning;
       _touchPanning = false;
       _rulerDrag = _RulerDragMode.none;
       _cancelQuickShapeTimer();
@@ -565,6 +760,8 @@ class _CanvasViewState extends State<CanvasView>
         final started = !_quickPicking;
         _abandonPress();
         if (started) c.cancelStroke();
+      } else if (wasNavigating) {
+        c.notify();
       }
       _gestureTap = 0;
       _navigating = false;
@@ -595,8 +792,8 @@ class _CanvasViewState extends State<CanvasView>
           children: [
             MouseRegion(
               onExit: (_) {
-                if (_cursorPos != null && mounted) {
-                  setState(() => _cursorPos = null);
+                if (_cursorNotifier.value != null) {
+                  _cursorNotifier.value = null;
                 }
               },
               child: Listener(
@@ -610,31 +807,33 @@ class _CanvasViewState extends State<CanvasView>
                       (c.tool == ToolType.brush ||
                           c.tool == ToolType.smudge ||
                           c.tool == ToolType.eraser)) {
-                    setState(() => _cursorPos = e.localPosition);
-                  } else if (_cursorPos != null) {
-                    setState(() => _cursorPos = null);
+                    _cursorNotifier.value = e.localPosition;
+                  } else if (_cursorNotifier.value != null) {
+                    _cursorNotifier.value = null;
                   }
                 },
                 behavior: HitTestBehavior.opaque,
-                child: CustomPaint(
-                painter: _CanvasPainter(
-                  c: c,
-                  tokens: t,
-                  layerImage: _layerImage,
-                  spriteImage: _spriteImage,
-                  onionImage: _onionImage,
-                  checker: _checker,
-                  antPhase: _antPhase,
-                  tick: c.tick,
-                  strokeTick: c.strokeNotifier.value,
-                  cursorPos: _cursorPos,
-                  pendingCommitLayerId: _pendingCommitLayerId,
-                  pendingCommitDabs: _pendingCommitDabs,
-                  pendingCommitBrush: _pendingCommitBrush,
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _CanvasPainter(
+                      c: c,
+                      tokens: t,
+                      repaint: _repaintListenable,
+                      layerImage: _layerImage,
+                      spriteImage: _spriteImage,
+                      onionImage: _onionImage,
+                      checker: _checker,
+                      antPhase: _antPhase,
+                      tick: c.tick,
+                      strokeTick: c.strokeNotifier.value,
+                      cursorNotifier: _cursorNotifier,
+                      pendingCommits: _pendingCommits,
+                      atlasScratch: _atlasScratch,
+                    ),
+                    size: Size.infinite,
+                  ),
                 ),
-                size: Size.infinite,
               ),
-            ),
             ),
             if (c.quickShapeSnapped)
               Positioned(
@@ -819,6 +1018,7 @@ class _CanvasPainter extends CustomPainter {
   _CanvasPainter({
     required this.c,
     required this.tokens,
+    required Listenable repaint,
     required this.layerImage,
     required this.spriteImage,
     required this.onionImage,
@@ -826,11 +1026,10 @@ class _CanvasPainter extends CustomPainter {
     required this.antPhase,
     required this.tick,
     required this.strokeTick,
-    this.cursorPos,
-    this.pendingCommitLayerId,
-    this.pendingCommitDabs,
-    this.pendingCommitBrush,
-  });
+    required this.cursorNotifier,
+    required this.pendingCommits,
+    required this.atlasScratch,
+  }) : super(repaint: repaint);
 
   final EditorController c;
   final PxTokens tokens;
@@ -841,10 +1040,9 @@ class _CanvasPainter extends CustomPainter {
   final int antPhase;
   final int tick;
   final int strokeTick;
-  final Offset? cursorPos;
-  final String? pendingCommitLayerId;
-  final List<Dab>? pendingCommitDabs;
-  final BrushDef? pendingCommitBrush;
+  final ValueListenable<Offset?> cursorNotifier;
+  final List<_PendingCommit> pendingCommits;
+  final _DabAtlasScratch atlasScratch;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -897,21 +1095,46 @@ class _CanvasPainter extends CustomPainter {
     for (var i = 0; i < layers.length; i++) {
       final l = layers[i];
       if (!l.visible) continue;
-      final img = layerImage(l);
-      final paint = Paint()
-        ..color = Colors.white.withValues(alpha: l.opacity)
-        ..blendMode = pixBlendToUi[l.blend]!
-        ..filterQuality = FilterQuality.low;
 
-      if (c.transforming && i == c.doc.frame.activeIndex) {
+      ui.Image? clipBaseImg;
+      if (l.clipped && i > 0) {
+        var baseIdx = i - 1;
+        while (baseIdx > 0 && layers[baseIdx].clipped) {
+          baseIdx--;
+        }
+        if (!layers[baseIdx].visible) continue;
+        clipBaseImg = layerImage(layers[baseIdx]);
+        if (clipBaseImg == null) continue;
+      }
+
+      final isActive = i == c.doc.frame.activeIndex;
+      final isTransforming = c.transforming && isActive;
+      final filterQuality = isTransforming
+          ? (c.transformBilinear
+              ? (c.zoom > 1.5 ? FilterQuality.medium : FilterQuality.low)
+              : FilterQuality.none)
+          : FilterQuality.low;
+      final layerPaint = Paint()
+        ..color = Color.fromRGBO(255, 255, 255, l.opacity)
+        ..blendMode = pixBlendToUi[l.blend]!
+        ..filterQuality = filterQuality;
+
+      if (isTransforming) {
         final src = c.transformSource;
         if (src != null) {
           final simg = layerImage(
-            PaintLayer(id: '__tf', name: '', raster: src),
+            PaintLayer(
+              id: '__tf',
+              name: '',
+              raster: src,
+              version: c.transformRev,
+            ),
           );
           if (simg != null) {
+            if (clipBaseImg != null) {
+              canvas.saveLayer(bounds, layerPaint);
+            }
             canvas.save();
-            final b = c.transformBounds;
             final a = c.transform;
             canvas.transform(
               Float64List.fromList([
@@ -933,54 +1156,83 @@ class _CanvasPainter extends CustomPainter {
                 1,
               ]),
             );
-            canvas.drawImage(simg, b.topLeft, paint);
+            final tfOffset = c.selection != null
+                ? c.transformBounds.topLeft
+                : Offset.zero;
+            canvas.drawImage(
+              simg,
+              tfOffset,
+              clipBaseImg != null
+                  ? (Paint()..filterQuality = filterQuality)
+                  : layerPaint,
+            );
             canvas.restore();
+            if (clipBaseImg != null) {
+              canvas.drawImage(
+                clipBaseImg,
+                Offset.zero,
+                Paint()..blendMode = ui.BlendMode.dstIn,
+              );
+              canvas.restore();
+            }
           }
         }
         continue;
       }
 
-      // Direct in-layer active stroke drawing:
-      // ZERO-GPU-ALLOCATION FAST PATH: If not erasing and opacity == 1,
-      // draw directly to canvas without calling saveLayer (prevents GPU offscreen flush).
-      if (i == c.doc.frame.activeIndex) {
-        final dabsToDraw = c.liveDabs.isNotEmpty
-            ? c.liveDabs
-            : (pendingCommitLayerId == l.id ? pendingCommitDabs : null);
-        final brushToDraw = c.liveBrush ?? pendingCommitBrush;
-        final needsSaveLayer = (brushToDraw?.erase ?? false) || l.opacity < 0.999;
-
-        if (needsSaveLayer) {
-          canvas.saveLayer(bounds, paint);
+      final img = layerImage(l);
+      var hasPending = false;
+      var pendingErase = false;
+      for (final e in pendingCommits) {
+        if (e.layerId == l.id) {
+          hasPending = true;
+          if (e.brush.erase) pendingErase = true;
         }
-        if (img != null) {
-          canvas.drawImage(img, Offset.zero, needsSaveLayer ? (Paint()..filterQuality = FilterQuality.low) : paint);
-        }
-        if (dabsToDraw != null && dabsToDraw.isNotEmpty && brushToDraw != null) {
-          _drawDabsBatch(canvas, dabsToDraw, brushToDraw, spriteImage);
-        }
-        if (needsSaveLayer) {
-          canvas.restore();
-        }
-        continue;
       }
+      final hasLive =
+          isActive && c.liveDabs.isNotEmpty && c.liveBrush != null;
+      final liveErase = hasLive && c.liveBrush!.erase;
 
-      if (l.clipped && i > 0) {
-        final below = layerImage(layers[i - 1]);
-        if (below != null) {
-          canvas.saveLayer(bounds, Paint());
-          if (img != null) canvas.drawImage(img, Offset.zero, paint);
-          canvas.drawImage(
-            below,
-            Offset.zero,
-            Paint()..blendMode = ui.BlendMode.dstIn,
-          );
-          canvas.restore();
-          continue;
-        }
+      // ZERO-GPU-ALLOCATION FAST PATH: If not clipped, not erasing, and
+      // (no active/pending dabs OR normal blend at full opacity), draw
+      // directly to canvas without calling saveLayer.
+      final needsSaveLayer = clipBaseImg != null ||
+          pendingErase ||
+          liveErase ||
+          ((hasPending || hasLive) &&
+              (l.opacity < 0.999 || l.blend != PixBlend.normal));
+
+      if (needsSaveLayer) {
+        canvas.saveLayer(bounds, layerPaint);
       }
       if (img != null) {
-        canvas.drawImage(img, Offset.zero, paint);
+        canvas.drawImage(
+          img,
+          Offset.zero,
+          needsSaveLayer
+              ? (Paint()..filterQuality = FilterQuality.low)
+              : layerPaint,
+        );
+      }
+      if (hasPending) {
+        for (final e in pendingCommits) {
+          if (e.layerId == l.id) {
+            _drawDabsBatch(canvas, e.dabs, e.brush, spriteImage);
+          }
+        }
+      }
+      if (hasLive) {
+        _drawDabsBatch(canvas, c.liveDabs, c.liveBrush!, spriteImage);
+      }
+      if (clipBaseImg != null) {
+        canvas.drawImage(
+          clipBaseImg,
+          Offset.zero,
+          Paint()..blendMode = ui.BlendMode.dstIn,
+        );
+      }
+      if (needsSaveLayer) {
+        canvas.restore();
       }
     }
 
@@ -998,9 +1250,11 @@ class _CanvasPainter extends CustomPainter {
         ..strokeWidth = 1 / c.zoom
         ..color = tokens.panelBorder,
     );
+    _drawRopeTether(canvas);
     canvas.restore();
 
     // Procreate Brush Cursor Ring (matches Procreate iPad cursor ring)
+    final cursorPos = cursorNotifier.value;
     if (c.showBrushCursor &&
         cursorPos != null &&
         (c.tool == ToolType.brush ||
@@ -1009,7 +1263,7 @@ class _CanvasPainter extends CustomPainter {
       final r = (c.brushSize * c.zoom) / 2;
       if (r >= 2.0) {
         canvas.drawCircle(
-          cursorPos!,
+          cursorPos,
           r + 0.5,
           Paint()
             ..style = PaintingStyle.stroke
@@ -1017,7 +1271,7 @@ class _CanvasPainter extends CustomPainter {
             ..color = const Color(0x66000000),
         );
         canvas.drawCircle(
-          cursorPos!,
+          cursorPos,
           r,
           Paint()
             ..style = PaintingStyle.stroke
@@ -1035,80 +1289,119 @@ class _CanvasPainter extends CustomPainter {
     ui.Image? Function(DabSprite) spriteImage,
   ) {
     if (dabs.isEmpty) return;
-    final firstSprite = dabs.first.sprite;
-    final img = firstSprite.syncImage ?? spriteImage(firstSprite);
-    if (img == null) return;
-
     final isErase = brush.erase;
     final isSmudge = brush.smudge > 0 || brush.blurAmount > 0;
-    final n = dabs.length;
+    final paint = Paint()
+      ..filterQuality = FilterQuality.low
+      ..blendMode = isErase ? ui.BlendMode.dstOut : ui.BlendMode.srcOver;
+
+    var start = 0;
+    final total = dabs.length;
+    while (start < total) {
+      final sprite = dabs[start].sprite;
+      var end = start + 1;
+      while (end < total && dabs[end].sprite == sprite) {
+        end++;
+      }
+      final img = sprite.syncImage ?? spriteImage(sprite);
+      if (img != null) {
+        _drawDabRun(canvas, dabs, start, end, img, isErase, isSmudge, paint);
+      }
+      start = end;
+    }
+  }
+
+  void _drawDabRun(
+    Canvas canvas,
+    List<Dab> dabs,
+    int start,
+    int end,
+    ui.Image img,
+    bool isErase,
+    bool isSmudge,
+    Paint paint,
+  ) {
+    final count = end - start;
+    if (count <= 0) return;
+    final imgW = img.width.toDouble();
+    final imgH = img.height.toDouble();
+    final anchorX = imgW * 0.5;
+    final anchorY = imgH * 0.5;
+    const degToRad = math.pi / 180.0;
 
     try {
-      final rect = Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble());
-      final rects = List<Rect>.filled(n, rect);
-      final transforms = List<RSTransform>.generate(n, (i) {
-        final d = dabs[i];
-        final angleRad = d.angle * math.pi / 180;
-        final scale = d.size / img.width;
-        return RSTransform.fromComponents(
-          rotation: angleRad,
-          scale: scale,
-          anchorX: img.width / 2,
-          anchorY: img.height / 2,
-          translateX: d.x,
-          translateY: d.y,
-        );
-      });
+      atlasScratch.ensureCapacity(count);
+      final rst = atlasScratch._rst;
+      final rects = atlasScratch._rects;
+      final colors = atlasScratch._colors;
 
-      final colors = List<Color>.generate(n, (i) {
-        final d = dabs[i];
+      for (var i = 0; i < count; i++) {
+        final d = dabs[start + i];
+        final angleRad = d.angle * degToRad;
+        final scale = d.size / imgW;
+        final scos = math.cos(angleRad) * scale;
+        final ssin = math.sin(angleRad) * scale;
+        final j = i * 4;
+        rst[j] = scos;
+        rst[j + 1] = ssin;
+        rst[j + 2] = d.x - scos * anchorX + ssin * anchorY;
+        rst[j + 3] = d.y - ssin * anchorX - scos * anchorY;
+
+        rects[j] = 0.0;
+        rects[j + 1] = 0.0;
+        rects[j + 2] = imgW;
+        rects[j + 3] = imgH;
+
         if (isErase) {
-          return Color.fromARGB((d.opacity * 255).round().clamp(0, 255), 255, 255, 255);
+          final a = (d.opacity * 255).round().clamp(0, 255);
+          colors[i] = (a << 24) | 0x00FFFFFF;
         } else if (isSmudge) {
-          return Color.fromARGB((d.opacity * 60).round().clamp(0, 255), d.r, d.g, d.b);
+          final a = (d.opacity * 60).round().clamp(0, 255);
+          colors[i] = (a << 24) |
+              ((d.r & 0xFF) << 16) |
+              ((d.g & 0xFF) << 8) |
+              (d.b & 0xFF);
         } else {
-          return Color.fromARGB((d.opacity * 255).round().clamp(0, 255), d.r, d.g, d.b);
+          final a = (d.opacity * 255).round().clamp(0, 255);
+          colors[i] = (a << 24) |
+              ((d.r & 0xFF) << 16) |
+              ((d.g & 0xFF) << 8) |
+              (d.b & 0xFF);
         }
-      });
+      }
 
-      canvas.drawAtlas(
+      canvas.drawRawAtlas(
         img,
-        transforms,
-        rects,
-        colors,
+        Float32List.sublistView(rst, 0, count * 4),
+        Float32List.sublistView(rects, 0, count * 4),
+        Int32List.sublistView(colors, 0, count),
         ui.BlendMode.modulate,
         null,
-        Paint()
-          ..filterQuality = FilterQuality.low
-          ..blendMode = isErase ? ui.BlendMode.dstOut : ui.BlendMode.srcOver,
+        paint,
       );
     } catch (_) {
-      // Direct draw fallback
-      for (final d in dabs) {
+      final srcRect = Rect.fromLTWH(0, 0, imgW, imgH);
+      for (var i = start; i < end; i++) {
+        final d = dabs[i];
         canvas.save();
         canvas.translate(d.x, d.y);
-        canvas.rotate(d.angle * math.pi / 180);
+        canvas.rotate(d.angle * degToRad);
         final half = d.size / 2;
-        final rect = Rect.fromLTWH(-half, -half, d.size, d.size);
-        final paint = Paint()..filterQuality = FilterQuality.medium;
+        final dstRect = Rect.fromLTWH(-half, -half, d.size, d.size);
+        final fallbackPaint = Paint()..filterQuality = FilterQuality.medium;
         if (isErase) {
-          paint
+          fallbackPaint
             ..blendMode = ui.BlendMode.dstOut
             ..color = Colors.white.withValues(alpha: d.opacity);
         } else {
           final col = isSmudge
               ? Color.fromARGB((d.opacity * 60).round().clamp(0, 255), d.r, d.g, d.b)
               : Color.fromARGB((d.opacity * 255).round().clamp(0, 255), d.r, d.g, d.b);
-          paint
+          fallbackPaint
             ..blendMode = ui.BlendMode.srcOver
             ..colorFilter = ColorFilter.mode(col, ui.BlendMode.srcIn);
         }
-        canvas.drawImageRect(
-          img,
-          Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
-          rect,
-          paint,
-        );
+        canvas.drawImageRect(img, srcRect, dstRect, fallbackPaint);
         canvas.restore();
       }
     }
@@ -1310,6 +1603,50 @@ class _CanvasPainter extends CustomPainter {
     }
   }
 
+  void _drawRopeTether(Canvas canvas) {
+    final cursor = c.ropeCursor;
+    final anchor = c.ropeAnchor;
+    if (cursor == null || anchor == null) return;
+    final delta = cursor - anchor;
+    final dist = delta.distance;
+    final z = c.zoom;
+    final strokeW = 1.2 / z;
+
+    if (dist > 0.5 / z) {
+      final dir = delta / dist;
+      final dash = 4.0 / z;
+      final gap = 3.0 / z;
+      final bgPaint = Paint()
+        ..color = const Color(0x55000000)
+        ..strokeWidth = strokeW + 0.8 / z
+        ..strokeCap = StrokeCap.round;
+      final fgPaint = Paint()
+        ..color = const Color(0xBBFFFFFF)
+        ..strokeWidth = strokeW
+        ..strokeCap = StrokeCap.round;
+      var d = 0.0;
+      while (d < dist) {
+        final end = math.min(d + dash, dist);
+        final p0 = anchor + dir * d;
+        final p1 = anchor + dir * end;
+        canvas.drawLine(p0, p1, bgPaint);
+        canvas.drawLine(p0, p1, fgPaint);
+        d += dash + gap;
+      }
+    }
+
+    canvas.drawCircle(
+      anchor,
+      3.0 / z,
+      Paint()..color = const Color(0x88000000),
+    );
+    canvas.drawCircle(
+      anchor,
+      2.1 / z,
+      Paint()..color = tokens.accent,
+    );
+  }
+
   void _drawTransform(Canvas canvas, Rect bounds) {
     if (!c.transforming) return;
     if (!c.snapGuideX && !c.snapGuideY) return;
@@ -1407,6 +1744,8 @@ class _CanvasPainter extends CustomPainter {
       old.tick != tick ||
       old.strokeTick != strokeTick ||
       old.antPhase != antPhase ||
-      old.cursorPos != cursorPos ||
+      old.checker != checker ||
+      old.tokens != tokens ||
+      old.cursorNotifier != cursorNotifier ||
       old.c != c;
 }

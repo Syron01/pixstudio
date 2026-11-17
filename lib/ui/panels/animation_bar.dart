@@ -11,9 +11,10 @@ import '../l10n.dart';
 import '../theme.dart';
 
 class AnimationBar extends StatefulWidget {
-  const AnimationBar({super.key, required this.c});
+  const AnimationBar({super.key, required this.c, this.onClose});
 
   final EditorController c;
+  final VoidCallback? onClose;
 
   @override
   State<AnimationBar> createState() => _AnimationBarState();
@@ -30,6 +31,7 @@ class _Thumb {
 class _AnimationBarState extends State<AnimationBar> {
   final Map<int, _Thumb> _thumbs = {};
   int _frameCount = -1;
+  bool _collapsed = false;
 
   EditorController get c => widget.c;
 
@@ -116,6 +118,53 @@ class _AnimationBarState extends State<AnimationBar> {
     return entry;
   }
 
+  Widget _header(BuildContext context) {
+    final t = Px.of(context);
+    final count = c.doc.frames.length;
+    final hasClose = widget.onClose != null;
+    final title = count > 1
+        ? '${tr(context, 'Animation')} ($count)'
+        : tr(context, 'Animation');
+    return Row(
+      mainAxisSize: _collapsed ? MainAxisSize.min : MainAxisSize.max,
+      children: [
+        Icon(Icons.animation, size: 16, color: t.muted),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Px.body(context, 13, weight: FontWeight.w600),
+          ),
+        ),
+        if (!_collapsed) const Spacer() else const SizedBox(width: 8),
+        SizedBox(
+          width: 44,
+          height: 44,
+          child: IconButton(
+            padding: EdgeInsets.zero,
+            tooltip: hasClose
+                ? tr(context, 'Close')
+                : tr(context, 'Animation'),
+            icon: Icon(
+              hasClose
+                  ? Icons.close
+                  : (_collapsed
+                      ? Icons.keyboard_arrow_up_rounded
+                      : Icons.keyboard_arrow_down_rounded),
+              size: 20,
+              color: t.text,
+            ),
+            onPressed: hasClose
+                ? widget.onClose
+                : () => setState(() => _collapsed = !_collapsed),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
@@ -128,12 +177,28 @@ class _AnimationBarState extends State<AnimationBar> {
           _disposeLater(_thumbs.values.toList());
           _thumbs.clear();
         }
-        return GlassPanel(
-          radius: Px.radiusCard,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: c.doc.frames.length == 1
-              ? _enterAnimation(context)
-              : _strip(context),
+        return Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: GlassPanel(
+              radius: Px.radiusCard,
+              padding: EdgeInsets.symmetric(
+                  horizontal: 14, vertical: _collapsed ? 6 : 10),
+              child: _collapsed
+                  ? _header(context)
+                  : Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _header(context),
+                        const SizedBox(height: 6),
+                        c.doc.frames.length == 1
+                            ? _enterAnimation(context)
+                            : _strip(context),
+                      ],
+                    ),
+            ),
+          ),
         );
       },
     );
@@ -159,75 +224,69 @@ class _AnimationBarState extends State<AnimationBar> {
         itemBuilder: (context, i) => _frameTile(context, i),
       ),
     );
-    final controls = SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          GlassCircle(
-            icon: Icons.add,
-            size: 38,
-            iconSize: 18,
-            tooltip: tr(context, 'Add frame'),
-            onTap: c.addFrame,
-          ),
-          const SizedBox(width: 8),
-          GlassCircle(
-            icon: Icons.content_copy,
-            size: 38,
-            iconSize: 16,
-            tooltip: tr(context, 'Duplicate'),
-            onTap: c.duplicateFrame,
-          ),
-          const SizedBox(width: 8),
-          GlassCircle(
-            icon: Icons.delete_outline,
-            size: 38,
-            iconSize: 18,
-            tooltip: tr(context, 'Delete'),
-            onTap: c.deleteFrame,
-          ),
-          const SizedBox(width: 8),
-          GlassCircle(
-            icon: c.playing ? Icons.stop : Icons.play_arrow,
-            size: 38,
-            iconSize: 18,
-            selected: c.playing,
-            tooltip: tr(context, c.playing ? 'Stop' : 'Play'),
-            onTap: c.togglePlayback,
-          ),
-          const SizedBox(width: 8),
-          GlassCircle(
-            icon: Icons.layers_outlined,
-            size: 38,
-            iconSize: 18,
-            selected: c.onionSkin,
-            tooltip: tr(context, 'Onion skin'),
-            onTap: () {
-              c.onionSkin = !c.onionSkin;
+    final controls = Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        GlassCircle(
+          icon: Icons.add,
+          size: 44,
+          iconSize: 18,
+          tooltip: tr(context, 'Add frame'),
+          onTap: c.addFrame,
+        ),
+        GlassCircle(
+          icon: Icons.content_copy,
+          size: 44,
+          iconSize: 16,
+          tooltip: tr(context, 'Duplicate'),
+          onTap: c.duplicateFrame,
+        ),
+        GlassCircle(
+          icon: Icons.delete_outline,
+          size: 44,
+          iconSize: 18,
+          tooltip: tr(context, 'Delete'),
+          onTap: c.deleteFrame,
+        ),
+        GlassCircle(
+          icon: c.playing ? Icons.stop : Icons.play_arrow,
+          size: 44,
+          iconSize: 18,
+          selected: c.playing,
+          tooltip: tr(context, c.playing ? 'Stop' : 'Play'),
+          onTap: c.togglePlayback,
+        ),
+        GlassCircle(
+          icon: Icons.layers_outlined,
+          size: 44,
+          iconSize: 18,
+          selected: c.onionSkin,
+          tooltip: tr(context, 'Onion skin'),
+          onTap: () {
+            c.onionSkin = !c.onionSkin;
+            c.notify();
+          },
+        ),
+        SizedBox(
+          width: 168,
+          child: PxSlider(
+            label: tr(context, 'FPS'),
+            value: c.fps,
+            min: 1,
+            max: 24,
+            onChanged: (v) {
+              c.fps = v.round().toDouble();
               c.notify();
             },
           ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: 124,
-            child: PxSlider(
-              label: tr(context, 'FPS'),
-              value: c.fps,
-              min: 1,
-              max: 24,
-              onChanged: (v) {
-                c.fps = v.round().toDouble();
-                c.notify();
-              },
-            ),
-          ),
-        ],
-      ),
+        ),
+      ],
     );
     return LayoutBuilder(
       builder: (context, constraints) {
-        if (constraints.maxWidth < 620) {
+        if (constraints.maxWidth < 600) {
           return Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -240,7 +299,7 @@ class _AnimationBarState extends State<AnimationBar> {
             const SizedBox(width: 14),
             ConstrainedBox(
               constraints: BoxConstraints(
-                maxWidth: math.max(120.0, constraints.maxWidth * 0.55),
+                maxWidth: math.max(180.0, constraints.maxWidth * 0.55),
               ),
               child: controls,
             ),
@@ -258,9 +317,11 @@ class _AnimationBarState extends State<AnimationBar> {
       padding: const EdgeInsets.only(right: 10),
       child: Tooltip(
         message: '${tr(context, 'Frame')} ${i + 1}',
-        child: GestureDetector(
-          onTap: () => c.gotoFrame(i),
-          child: AnimatedContainer(
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            onTap: () => c.gotoFrame(i),
+            child: AnimatedContainer(
             duration: const Duration(milliseconds: 180),
             curve: Curves.easeOutCubic,
             width: 78,
@@ -306,6 +367,7 @@ class _AnimationBarState extends State<AnimationBar> {
           ),
         ),
       ),
+    ),
     );
   }
 }

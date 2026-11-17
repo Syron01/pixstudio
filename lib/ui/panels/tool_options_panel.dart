@@ -8,9 +8,10 @@ import '../l10n.dart';
 import '../theme.dart';
 
 class ToolOptionsPanel extends StatefulWidget {
-  const ToolOptionsPanel({super.key, required this.c});
+  const ToolOptionsPanel({super.key, required this.c, this.onClose});
 
   final EditorController c;
+  final VoidCallback? onClose;
 
   @override
   State<ToolOptionsPanel> createState() => _ToolOptionsPanelState();
@@ -18,6 +19,7 @@ class ToolOptionsPanel extends StatefulWidget {
 
 class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
   double _feather = 8;
+  double _nudgeStep = 1;
 
   EditorController get c => widget.c;
 
@@ -86,6 +88,7 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
           }),
         ];
       case ToolType.select:
+        final hasSelection = c.selection != null;
         return [
           _header('Selection'),
           _segmented(
@@ -109,9 +112,13 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             }),
           _pills([
             ('Select all', Icons.select_all, c.selectAll),
-            ('Deselect', Icons.deselect, c.clearSelection),
-            ('Invert', Icons.invert_colors, c.invertSelection),
-            ('Delete pixels', Icons.delete_outline, c.deleteSelected),
+            ('Deselect', Icons.deselect, hasSelection ? c.clearSelection : null),
+            ('Invert', Icons.invert_colors, hasSelection ? c.invertSelection : null),
+            (
+              'Delete pixels',
+              Icons.delete_outline,
+              hasSelection ? c.deleteSelected : null,
+            ),
           ]),
           const SizedBox(height: 14),
           _subheader('Copy & Paste'),
@@ -123,16 +130,18 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
                 context,
                 'Copy',
                 Icons.content_copy,
-                () {
-                  if (c.copySelection()) c.toast(tr(context, 'Copied'));
-                },
+                hasSelection
+                    ? () {
+                        if (c.copySelection()) c.toast(tr(context, 'Copied'));
+                      }
+                    : null,
                 filled: false,
               ),
               _optChip(
                 context,
                 'Cut',
                 Icons.content_cut,
-                c.cutSelection,
+                hasSelection ? c.cutSelection : null,
                 filled: false,
               ),
               _optChip(
@@ -151,14 +160,16 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
                 context,
                 'Duplicate',
                 Icons.copy_all,
-                () => c.duplicateSelection(enterTransform: true),
+                hasSelection
+                    ? () => c.duplicateSelection(enterTransform: true)
+                    : null,
                 filled: false,
               ),
               _optChip(
                 context,
                 'Transform',
                 Icons.transform,
-                () => c.setTool(ToolType.transform),
+                hasSelection ? () => c.setTool(ToolType.transform) : null,
                 filled: false,
               ),
             ],
@@ -168,8 +179,11 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
               (v) => setState(() => _feather = v)),
           Align(
             alignment: Alignment.centerLeft,
-            child: _pill('Apply', Icons.check,
-                () => c.featherSelection(_feather.round())),
+            child: _pill(
+              'Apply',
+              Icons.check,
+              hasSelection ? () => c.featherSelection(_feather.round()) : null,
+            ),
           ),
         ];
       case ToolType.shape:
@@ -210,13 +224,25 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             c.notify();
           }),
           _segmented(
-            ['Real-time', 'Post-correction'],
-            [Icons.bolt, Icons.tune],
+            ['Real-time', 'Post-correction', 'Lazy Rope'],
+            [Icons.bolt, Icons.tune, Icons.gesture_rounded],
             StabilizerMode.values.indexOf(c.stabilizerMode),
             (i) {
               c.stabilizerMode = StabilizerMode.values[i];
               c.notify();
             },
+          ),
+          _slider(
+            'Pressure sensitivity',
+            c.pressureGamma.clamp(0.3, 2.5),
+            0.3,
+            2.5,
+            (v) {
+              c.pressureGamma = v;
+              c.notify();
+            },
+            step: 0.05,
+            format: (v) => v.toStringAsFixed(2),
           ),
           _switch('Fade in', c.fadeIn, (v) {
             c.fadeIn = v;
@@ -295,6 +321,15 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
           _header('Transform'),
           _hint('Drag the handles on the canvas to move, scale and rotate.'),
           const SizedBox(height: 12),
+          _segmented(
+            ['Uniform', 'Freeform'],
+            [Icons.aspect_ratio, Icons.open_in_full],
+            c.transformUniform ? 0 : 1,
+            (i) {
+              c.transformUniform = i == 0;
+              c.notify();
+            },
+          ),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -329,7 +364,7 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
               ),
               _optChip(
                 context,
-                'Fit',
+                'Fit canvas',
                 Icons.fit_screen,
                 c.transformFitToCanvas,
                 filled: false,
@@ -344,6 +379,58 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
                 },
                 filled: false,
                 selected: c.snapEnabled,
+              ),
+              _optChip(
+                context,
+                'Reset',
+                Icons.refresh,
+                c.resetTransform,
+                filled: false,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _subheader('Nudge'),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              _optChip(
+                context,
+                '±1px',
+                Icons.looks_one_outlined,
+                () => setState(() => _nudgeStep = 1),
+                filled: false,
+                selected: _nudgeStep == 1,
+              ),
+              _optChip(
+                context,
+                '±10px',
+                Icons.fast_forward,
+                () => setState(() => _nudgeStep = 10),
+                filled: false,
+                selected: _nudgeStep == 10,
+              ),
+              _nudgeBtn(
+                Icons.arrow_back,
+                '${tr(context, 'Left')} (${_nudgeStep.round()} px)',
+                () => c.transformNudge(-_nudgeStep, 0),
+              ),
+              _nudgeBtn(
+                Icons.arrow_upward,
+                '${tr(context, 'Top')} (${_nudgeStep.round()} px)',
+                () => c.transformNudge(0, -_nudgeStep),
+              ),
+              _nudgeBtn(
+                Icons.arrow_downward,
+                '${tr(context, 'Bottom')} (${_nudgeStep.round()} px)',
+                () => c.transformNudge(0, _nudgeStep),
+              ),
+              _nudgeBtn(
+                Icons.arrow_forward,
+                '${tr(context, 'Right')} (${_nudgeStep.round()} px)',
+                () => c.transformNudge(_nudgeStep, 0),
               ),
             ],
           ),
@@ -399,8 +486,31 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
 
   Widget _header(String label) => Padding(
         padding: const EdgeInsets.only(bottom: 12),
-        child: Text(tr(context, label),
-            style: Px.display(context, 16, weight: FontWeight.w500)),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                tr(context, label),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Px.display(context, 16, weight: FontWeight.w500),
+              ),
+            ),
+            if (widget.onClose != null)
+              Tooltip(
+                message: tr(context, 'Close'),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: IconButton(
+                    icon: Icon(Icons.close, size: 18, color: Px.of(context).muted),
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                    onPressed: widget.onClose,
+                  ),
+                ),
+              ),
+          ],
+        ),
       );
 
   Widget _hint(String text) => Text(
@@ -426,20 +536,64 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
       padding: const EdgeInsets.only(bottom: 8),
       child: Tooltip(
         message: tr(context, label),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(tr(context, label), style: Px.body(context, 13)),
+        child: Material(
+          color: Colors.transparent,
+          borderRadius: BorderRadius.circular(10),
+          clipBehavior: Clip.antiAlias,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: InkWell(
+              onTap: () => onChanged(!value),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          tr(context, label),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Px.body(context, 13),
+                        ),
+                      ),
+                      Switch(
+                        value: value,
+                        onChanged: onChanged,
+                        activeThumbColor: t.pill,
+                        activeTrackColor: t.accent,
+                        inactiveThumbColor: t.muted,
+                        inactiveTrackColor: t.panel,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
-            Switch(
-              value: value,
-              onChanged: onChanged,
-              activeThumbColor: t.pill,
-              activeTrackColor: t.accent,
-              inactiveThumbColor: t.muted,
-              inactiveTrackColor: t.panel,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nudgeBtn(IconData icon, String tooltip, VoidCallback onTap) {
+    final t = Px.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: t.well,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+              child: Icon(icon, size: 18, color: t.text),
             ),
-          ],
+          ),
         ),
       ),
     );
@@ -449,10 +603,10 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
           ValueChanged<int> onChanged) =>
       _optSegmented(context, labels, icons, index, onChanged);
 
-  Widget _pill(String label, IconData icon, VoidCallback onTap) =>
+  Widget _pill(String label, IconData icon, VoidCallback? onTap) =>
       _optPill(context, label, icon, onTap);
 
-  Widget _pills(List<(String, IconData, VoidCallback)> items) =>
+  Widget _pills(List<(String, IconData, VoidCallback?)> items) =>
       _optPills(context, items);
 }
 
@@ -517,36 +671,44 @@ class RulerPicker extends StatelessWidget {
                   button: true,
                   selected: c.ruler == k,
                   label: tr(context, _label(k)),
-                  child: GestureDetector(
-                    onTap: () {
-                      c.ruler = k;
-                      c.notify();
-                    },
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 150),
-                      width: 64,
-                      padding: const EdgeInsets.symmetric(vertical: 8),
-                      decoration: BoxDecoration(
-                        color: c.ruler == k ? t.accent : t.panel,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: t.panelBorder),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(_icon(k),
-                              size: 18,
-                              color: c.ruler == k ? t.onAccent : t.muted),
-                          const SizedBox(height: 4),
-                          Text(
-                            tr(context, _label(k)),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Px.body(context, 10,
-                                weight: FontWeight.w600,
-                                color: c.ruler == k ? t.onAccent : t.muted),
+                  child: Tooltip(
+                    message: tr(context, _label(k)),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () {
+                          c.ruler = k;
+                          c.notify();
+                        },
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          width: 64,
+                          constraints: const BoxConstraints(minHeight: 44),
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 4, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: c.ruler == k ? t.accent : t.panel,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: t.panelBorder),
                           ),
-                        ],
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(_icon(k),
+                                  size: 18,
+                                  color: c.ruler == k ? t.onAccent : t.muted),
+                              const SizedBox(height: 4),
+                              Text(
+                                tr(context, _label(k)),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: Px.body(context, 10,
+                                    weight: FontWeight.w600,
+                                    color: c.ruler == k ? t.onAccent : t.muted),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -642,13 +804,16 @@ Widget _optSegmented(BuildContext context, List<String> labels,
         List<IconData> icons, int index, ValueChanged<int> onChanged) =>
     Padding(
       padding: const EdgeInsets.only(bottom: 14),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: PxSegmented(
-          labels: [for (final l in labels) tr(context, l)],
-          icons: icons,
-          index: index,
-          onChanged: onChanged,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: PxSegmented(
+            labels: [for (final l in labels) tr(context, l)],
+            icons: icons,
+            index: index,
+            onChanged: onChanged,
+          ),
         ),
       ),
     );
@@ -657,32 +822,37 @@ Widget _optChip(
   BuildContext context,
   String label,
   IconData icon,
-  VoidCallback onTap, {
+  VoidCallback? onTap, {
   bool enabled = true,
   bool filled = true,
   bool selected = false,
-}) =>
-    Tooltip(
-      message: tr(context, label),
+}) {
+  final active = enabled && onTap != null;
+  return Tooltip(
+    message: tr(context, label),
+    child: MouseRegion(
+      cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
       child: Opacity(
-        opacity: enabled ? 1.0 : 0.4,
+        opacity: active ? 1.0 : 0.4,
         child: PxPill(
           label: tr(context, label),
           icon: icon,
           small: true,
           filled: filled,
           selected: selected,
-          onTap: enabled ? onTap : null,
+          onTap: active ? onTap : null,
         ),
       ),
-    );
+    ),
+  );
+}
 
 Widget _optPill(
-        BuildContext context, String label, IconData icon, VoidCallback onTap) =>
+        BuildContext context, String label, IconData icon, VoidCallback? onTap) =>
     _optChip(context, label, icon, onTap);
 
 Widget _optPills(BuildContext context,
-        List<(String, IconData, VoidCallback)> items) =>
+        List<(String, IconData, VoidCallback?)> items) =>
     Wrap(
       spacing: 8,
       runSpacing: 8,

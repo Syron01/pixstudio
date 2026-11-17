@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 
 import '../../core/blend.dart';
+import '../../core/raster.dart';
 import '../../engine/document.dart';
 import '../../state/editor_controller.dart';
 import '../glass.dart';
@@ -145,34 +146,112 @@ class LayersPanel extends StatefulWidget {
   State<LayersPanel> createState() => _LayersPanelState();
 }
 
+class _ThumbEntry {
+  _ThumbEntry(this.future);
+
+  final Future<ui.Image> future;
+  ui.Image? image;
+  bool disposed = false;
+}
+
 class _LayersPanelState extends State<LayersPanel> {
-  final Map<String, Future<ui.Image>> _thumbs = {};
+  static const int _thumbMaxDim = 80;
+  static const int _maxCachedThumbs = 48;
+
+  final Map<String, _ThumbEntry> _thumbs = {};
+  final Map<String, _ThumbEntry> _latestByLayer = {};
 
   @override
   void dispose() {
-    for (final f in _thumbs.values) {
-      f.then((img) => img.dispose());
-    }
+    final all = <_ThumbEntry>{..._thumbs.values, ..._latestByLayer.values};
     _thumbs.clear();
+    _latestByLayer.clear();
+    for (final entry in all) {
+      _disposeEntry(entry);
+    }
     super.dispose();
   }
 
-  Future<ui.Image> _thumb(PaintLayer l) {
-    // Raster identity is part of the key: duplicateLayer reuses the source id.
-    final key = '${l.id}:${l.version}:${identityHashCode(l.raster)}';
-    final hit = _thumbs[key];
-    if (hit != null) return hit;
-    final r = l.raster;
+  void _disposeEntry(_ThumbEntry entry) {
+    if (entry.disposed) return;
+    entry.disposed = true;
+    final img = entry.image;
+    if (img != null) {
+      entry.image = null;
+      img.dispose();
+    }
+  }
+
+  void _scheduleDisposeIfUnused(_ThumbEntry entry) {
+    if (_thumbs.values.contains(entry) || _latestByLayer.values.contains(entry)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_thumbs.values.contains(entry) &&
+          !_latestByLayer.values.contains(entry)) {
+        _disposeEntry(entry);
+      }
+    });
+  }
+
+  /// Fast nearest-neighbor downscale so rapid painting never stalls the UI
+  /// thread on a full bilinear resample.
+  static Raster _sampleThumb(Raster r) {
     final longest = math.max(r.width, r.height);
-    // Decode a downscaled copy; premultiplying a full-res layer blocks the UI.
-    final small = longest <= 96
-        ? r
-        : r.resized(math.max(1, (r.width * 96 / longest).round()),
-            math.max(1, (r.height * 96 / longest).round()));
-    final f = small.toUiImage();
-    _thumbs[key] = f;
-    if (_thumbs.length > 60) _thumbs.remove(_thumbs.keys.first);
-    return f;
+    if (longest <= _thumbMaxDim) return r;
+    final dw = math.max(1, (r.width * _thumbMaxDim / longest).round());
+    final dh = math.max(1, (r.height * _thumbMaxDim / longest).round());
+    final out = Raster(dw, dh);
+    final src = r.bytes;
+    final dst = out.bytes;
+    final rowStride = r.width * 4;
+    var oi = 0;
+    for (var y = 0; y < dh; y++) {
+      final sy = ((y * r.height) ~/ dh) * rowStride;
+      for (var x = 0; x < dw; x++) {
+        final si = sy + ((x * r.width) ~/ dw) * 4;
+        dst[oi] = src[si];
+        dst[oi + 1] = src[si + 1];
+        dst[oi + 2] = src[si + 2];
+        dst[oi + 3] = src[si + 3];
+        oi += 4;
+      }
+    }
+    return out;
+  }
+
+  _ThumbEntry _thumbEntry(PaintLayer l) {
+    // Raster identity is part of the key: duplicateLayer reuses the source id.
+    final layerIdentity = '${l.id}:${identityHashCode(l.raster)}';
+    final key = '$layerIdentity:${l.version}';
+    final hit = _thumbs.remove(key);
+    if (hit != null) {
+      _thumbs[key] = hit;
+      return hit;
+    }
+    final small = _sampleThumb(l.raster);
+    late final _ThumbEntry entry;
+    final future = small.toUiImage().then((img) {
+      if (entry.disposed) {
+        img.dispose();
+        return img;
+      }
+      entry.image = img;
+      final prev = _latestByLayer[layerIdentity];
+      _latestByLayer[layerIdentity] = entry;
+      if (prev != null && prev != entry) {
+        _scheduleDisposeIfUnused(prev);
+      }
+      return img;
+    });
+    entry = _ThumbEntry(future);
+    _thumbs[key] = entry;
+    while (_thumbs.length > _maxCachedThumbs) {
+      final oldestKey = _thumbs.keys.first;
+      final evicted = _thumbs.remove(oldestKey);
+      if (evicted != null) _scheduleDisposeIfUnused(evicted);
+    }
+    return entry;
   }
 
   String _blendName(BuildContext context, PixBlend m) {
@@ -300,58 +379,6 @@ class _LayersPanelState extends State<LayersPanel> {
     c.updateLayerProps((l) => l.blend = picked);
   }
 
-  Future<void> _addMenu() async {
-    final choice = await showPxSheet<String>(
-      context,
-      Builder(builder: (ctx) {
-        final t = Px.of(ctx);
-        Widget row(IconData icon, String label, String value) {
-          return Material(
-            color: Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(12),
-              onTap: () => Navigator.pop(ctx, value),
-              child: Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                child: Row(
-                  children: [
-                    Icon(icon, size: 18, color: t.text),
-                    const SizedBox(width: 12),
-                    Text(label, style: Px.body(ctx, 14, weight: FontWeight.w600)),
-                  ],
-                ),
-              ),
-            ),
-          );
-        }
-
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(tr(ctx, 'Add layer'),
-                style: Px.display(ctx, 16, weight: FontWeight.w600)),
-            const SizedBox(height: 8),
-            row(Icons.add_box_outlined, tr(ctx, 'New layer'), 'new'),
-            row(Icons.add_photo_alternate_outlined, tr(ctx, 'Import image'), 'import'),
-            row(Icons.copy_all, tr(ctx, 'Duplicate layer'), 'duplicate'),
-            row(Icons.flip, tr(ctx, 'Flip horizontal'), 'flip_h'),
-            row(Icons.unfold_more, tr(ctx, 'Flip vertical'), 'flip_v'),
-          ],
-        );
-      }),
-      maxWidth: 340,
-    );
-    if (!mounted) return;
-    if (choice == 'new') widget.c.addLayer();
-    if (choice == 'import') widget.onImport?.call();
-    if (choice == 'duplicate') widget.c.duplicateLayer();
-    if (choice == 'flip_h') widget.c.flipLayer();
-    if (choice == 'flip_v') widget.c.flipLayer(horizontal: false);
-  }
-
   Future<bool> _confirm(String title, String body, String action) async {
     final ok = await showPxDialog<bool>(
       context,
@@ -424,23 +451,30 @@ class _LayersPanelState extends State<LayersPanel> {
 
   // ---------- widgets ----------
 
-  Widget _thumbWidget(PaintLayer l, PxTokens t) {
+  Widget _thumbWidget(PaintLayer l, PxTokens t, {double size = 38}) {
+    final layerIdentity = '${l.id}:${identityHashCode(l.raster)}';
+    final entry = _thumbEntry(l);
+    final latest = _latestByLayer[layerIdentity];
+    final fallback =
+        (latest != null && !latest.disposed) ? latest.image : null;
+    final initial = entry.image ?? fallback;
     return Opacity(
       opacity: l.visible ? 1 : 0.4,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(8),
         child: SizedBox(
-          width: 40,
-          height: 40,
+          width: size,
+          height: size,
           child: ColoredBox(
             color: t.canvasBg,
             child: FutureBuilder<ui.Image>(
-              future: _thumb(l),
+              future: entry.future,
+              initialData: initial,
               builder: (context, snap) {
-                final img = snap.data;
+                final img = snap.data ?? initial;
                 if (img == null) return const SizedBox.shrink();
                 return RawImage(
-                    image: img, width: 40, height: 40, fit: BoxFit.contain);
+                    image: img, width: size, height: size, fit: BoxFit.contain);
               },
             ),
           ),
@@ -449,20 +483,139 @@ class _LayersPanelState extends State<LayersPanel> {
     );
   }
 
-  Widget _stateIcon(IconData icon, PxTokens t) =>
-      Padding(
-        padding: const EdgeInsets.only(right: 4),
-        child: Icon(icon, size: 11, color: t.muted),
-      );
+  Widget _stateBadge(
+    PxTokens t, {
+    required IconData icon,
+    required String tooltip,
+    bool accent = false,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Padding(
+        padding: const EdgeInsets.only(left: 4),
+        child: Icon(
+          icon,
+          size: 12,
+          color: accent ? t.accent : t.muted,
+        ),
+      ),
+    );
+  }
 
-  Widget _row(BuildContext context, PxTokens t, PaintLayer l, int displayIndex,
-      int realIndex) {
+  /// Visual 30x30 tonal circle inside a full 44x44 hit target.
+  Widget _rowIconButton(
+    PxTokens t, {
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback onTap,
+    bool selected = false,
+    Color? color,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        shape: const CircleBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const CircleBorder(),
+          child: SizedBox(
+            width: 44,
+            height: 44,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                curve: Curves.easeOut,
+                width: 30,
+                height: 30,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected ? t.accent : t.well,
+                ),
+                child: Icon(
+                  icon,
+                  size: 15,
+                  color: color ?? (selected ? t.onAccent : t.text),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _miniMoveButton(
+    PxTokens t, {
+    required IconData icon,
+    required String tooltip,
+    VoidCallback? onTap,
+  }) {
+    final enabled = onTap != null;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(6),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 26,
+            height: 22,
+            child: Icon(
+              icon,
+              size: 16,
+              color: enabled ? t.text : t.muted.withValues(alpha: 0.35),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _reorderButtons(PxTokens t, int realIndex, int count) {
+    final c = widget.c;
+    return SizedBox(
+      width: 26,
+      height: 44,
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          _miniMoveButton(
+            t,
+            icon: Icons.keyboard_arrow_up,
+            tooltip: tr(context, 'Move up'),
+            onTap: realIndex < count - 1
+                ? () => c.moveLayer(realIndex, realIndex + 1)
+                : null,
+          ),
+          _miniMoveButton(
+            t,
+            icon: Icons.keyboard_arrow_down,
+            tooltip: tr(context, 'Move down'),
+            onTap:
+                realIndex > 0 ? () => c.moveLayer(realIndex, realIndex - 1) : null,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _row(
+    BuildContext context,
+    PxTokens t,
+    PaintLayer l,
+    int displayIndex,
+    int realIndex,
+    int layerCount, {
+    required bool isNarrow,
+  }) {
     final c = widget.c;
     final active = c.doc.frame.activeIndex == realIndex;
     final pct = '${(l.opacity * 100).round()}%';
-    final subtitle = l.blend == PixBlend.normal
-        ? pct
-        : '${_blendName(context, l.blend)} · $pct';
+    final subtitle = '${_blendName(context, l.blend)} · $pct';
     return Padding(
       key: ObjectKey(l),
       padding: const EdgeInsets.only(bottom: 6),
@@ -473,7 +626,7 @@ class _LayersPanelState extends State<LayersPanel> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.fromLTRB(4, 6, 6, 6),
+          padding: EdgeInsets.fromLTRB(isNarrow ? 2 : 4, 5, isNarrow ? 2 : 6, 5),
           decoration: BoxDecoration(
             color: active ? t.well : t.panel,
             borderRadius: BorderRadius.circular(14),
@@ -484,14 +637,18 @@ class _LayersPanelState extends State<LayersPanel> {
                 index: displayIndex,
                 child: MouseRegion(
                   cursor: SystemMouseCursors.grab,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Icon(Icons.drag_indicator, size: 18, color: t.muted),
+                  child: SizedBox(
+                    width: isNarrow ? 20 : 26,
+                    height: 44,
+                    child: Center(
+                      child:
+                          Icon(Icons.drag_indicator, size: 17, color: t.muted),
+                    ),
                   ),
                 ),
               ),
-              _thumbWidget(l, t),
-              const SizedBox(width: 10),
+              _thumbWidget(l, t, size: isNarrow ? 34 : 38),
+              SizedBox(width: isNarrow ? 6 : 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -507,10 +664,7 @@ class _LayersPanelState extends State<LayersPanel> {
                     const SizedBox(height: 2),
                     Row(
                       children: [
-                        if (l.clipped) _stateIcon(Icons.subdirectory_arrow_right, t),
-                        if (l.alphaLock) _stateIcon(Icons.opacity, t),
-                        if (l.locked) _stateIcon(Icons.lock, t),
-                        Expanded(
+                        Flexible(
                           child: Text(
                             subtitle,
                             maxLines: 1,
@@ -518,124 +672,57 @@ class _LayersPanelState extends State<LayersPanel> {
                             style: Px.body(context, 10, color: t.muted),
                           ),
                         ),
+                        if (l.clipped)
+                          _stateBadge(
+                            t,
+                            icon: Icons.subdirectory_arrow_right,
+                            tooltip: tr(context, 'Clipping'),
+                          ),
+                        if (l.alphaLock)
+                          _stateBadge(
+                            t,
+                            icon: Icons.opacity,
+                            tooltip: tr(context, 'Alpha lock'),
+                          ),
+                        if (l.locked)
+                          _stateBadge(
+                            t,
+                            icon: Icons.lock,
+                            tooltip: tr(context, 'Lock'),
+                            accent: true,
+                          ),
                       ],
                     ),
                   ],
                 ),
               ),
-              GlassCircle(
+              _rowIconButton(
+                t,
                 icon: l.visible
                     ? Icons.visibility_outlined
                     : Icons.visibility_off_outlined,
-                size: 30,
-                iconSize: 15,
-                color: l.visible ? null : t.muted,
                 tooltip: tr(context, 'Visible'),
+                color: l.visible ? t.text : t.muted,
                 onTap: () {
                   c.setActiveLayer(realIndex);
                   c.updateLayerProps((x) => x.visible = !x.visible);
                 },
               ),
-              const SizedBox(width: 4),
-              GlassCircle(
+              _rowIconButton(
+                t,
                 icon: l.locked ? Icons.lock : Icons.lock_open,
-                size: 30,
-                iconSize: 15,
-                selected: l.locked,
                 tooltip: tr(context, 'Lock'),
+                selected: l.locked,
                 onTap: () {
                   c.setActiveLayer(realIndex);
                   c.updateLayerProps((x) => x.locked = !x.locked);
                 },
               ),
+              if (layerCount > 1 && (!isNarrow || active))
+                _reorderButtons(t, realIndex, layerCount),
             ],
           ),
         ),
-      ),
-    );
-  }
-
-  /// Round white-on-black action button for the left column.
-  Widget _wellButton(IconData icon, String tip, VoidCallback? onTap,
-      {Color? color}) {
-    final enabled = onTap != null;
-    return Tooltip(
-      message: tip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Icon(icon,
-              size: 22,
-              color: enabled
-                  ? (color ?? const Color(0xFFFFFFFF))
-                  : const Color(0x66FFFFFF)),
-        ),
-      ),
-    );
-  }
-
-  /// ibis left action column: add, import (camera), duplicate, merge, clear, delete.
-  Widget _actionColumn(PxTokens t, {bool compact = false}) {
-    final c = widget.c;
-    final index = c.doc.frame.activeIndex;
-    final count = c.doc.layers.length;
-    return Container(
-      width: compact ? 44 : 52,
-      decoration: BoxDecoration(
-        color: t.well,
-        borderRadius: BorderRadius.circular(14),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: constraints.maxHeight),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _wellButton(Icons.add, tr(context, 'Add layer'), _addMenu),
-                _wellButton(Icons.camera_alt_outlined,
-                    tr(context, 'Import image'), widget.onImport),
-                _wellButton(Icons.copy_all, tr(context, 'Duplicate layer'),
-                    c.duplicateLayer),
-                _wellButton(Icons.merge_type, tr(context, 'Merge down'),
-                    index > 0 ? c.mergeDown : null),
-                _wellButton(Icons.layers_clear_outlined, tr(context, 'Clear'),
-                    _clearActive),
-                _wellButton(Icons.delete_outline, tr(context, 'Delete'),
-                    count > 1 ? _deleteActive : null,
-                    color: const Color(0xFFFF6B5E)),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// ibis right rail: reorder the active layer and flip it.
-  Widget _rail(PxTokens t) {
-    final c = widget.c;
-    final index = c.doc.frame.activeIndex;
-    final count = c.doc.layers.length;
-    return SizedBox(
-      width: 44,
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _wellButton(Icons.keyboard_arrow_up, tr(context, 'Move up'),
-              index < count - 1 ? () => c.moveLayer(index, index + 1) : null),
-          _wellButton(Icons.keyboard_arrow_down, tr(context, 'Move down'),
-              index > 0 ? () => c.moveLayer(index, index - 1) : null),
-          const SizedBox(height: 12),
-          _wellButton(Icons.flip, tr(context, 'Flip horizontal'),
-              () => c.flipLayer()),
-          _wellButton(Icons.unfold_more, tr(context, 'Flip vertical'),
-              () => c.flipLayer(horizontal: false)),
-        ],
       ),
     );
   }
@@ -674,18 +761,21 @@ class _LayersPanelState extends State<LayersPanel> {
             child: ConstrainedBox(
               constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(icon, size: 16, color: fg),
-                    const SizedBox(width: 6),
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Px.body(context, 12,
-                          weight: FontWeight.w600, color: fg),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(context, 12,
+                            weight: FontWeight.w600, color: fg),
+                      ),
                     ),
                   ],
                 ),
@@ -697,58 +787,52 @@ class _LayersPanelState extends State<LayersPanel> {
     );
   }
 
-  /// Horizontally scrollable header strip with layer creation & clipboard actions.
+  /// Unified wrapping primary toolbar: Add, Import, Duplicate, Merge Down, Paste.
   Widget _headerActions(PxTokens t) {
     final c = widget.c;
     final index = c.doc.frame.activeIndex;
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: Row(
-        children: [
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        _actionChip(
+          t,
+          icon: Icons.add,
+          label: tr(context, 'Add layer'),
+          onTap: c.addLayer,
+        ),
+        if (widget.onImport != null)
           _actionChip(
             t,
-            icon: Icons.add,
-            label: tr(context, 'Add layer'),
-            onTap: c.addLayer,
+            icon: Icons.add_photo_alternate_outlined,
+            label: tr(context, 'Import'),
+            onTap: widget.onImport,
           ),
-          const SizedBox(width: 6),
-          _actionChip(
-            t,
-            icon: Icons.content_paste,
-            label: tr(context, 'Paste'),
-            enabled: c.hasClipboard,
-            onTap: () => c.pasteClipboard(enterTransform: true),
-          ),
-          const SizedBox(width: 6),
-          _actionChip(
-            t,
-            icon: Icons.copy_all,
-            label: tr(context, 'Duplicate'),
-            onTap: c.duplicateLayer,
-          ),
-          const SizedBox(width: 6),
-          _actionChip(
-            t,
-            icon: Icons.merge_type,
-            label: tr(context, 'Merge down'),
-            enabled: index > 0,
-            onTap: c.mergeDown,
-          ),
-          if (widget.onImport != null) ...[
-            const SizedBox(width: 6),
-            _actionChip(
-              t,
-              icon: Icons.add_photo_alternate_outlined,
-              label: tr(context, 'Import image'),
-              onTap: widget.onImport,
-            ),
-          ],
-        ],
-      ),
+        _actionChip(
+          t,
+          icon: Icons.copy_all,
+          label: tr(context, 'Duplicate'),
+          onTap: c.duplicateLayer,
+        ),
+        _actionChip(
+          t,
+          icon: Icons.merge_type,
+          label: tr(context, 'Merge down'),
+          enabled: index > 0,
+          onTap: c.mergeDown,
+        ),
+        _actionChip(
+          t,
+          icon: Icons.content_paste,
+          label: tr(context, 'Paste'),
+          enabled: c.hasClipboard,
+          onTap: () => c.pasteClipboard(enterTransform: true),
+        ),
+      ],
     );
   }
 
-  /// Blend mode + active layer quick toggles + opacity, pinned under the list.
+  /// Focused bottom inspector: full-width opacity slider + wrapping layer controls.
   Widget _bottom(PxTokens t) {
     final c = widget.c;
     final active = c.doc.activeLayer;
@@ -757,70 +841,6 @@ class _LayersPanelState extends State<LayersPanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            children: [
-              _actionChip(
-                t,
-                icon: Icons.gradient,
-                label: _blendName(context, active.blend),
-                onTap: _pickBlend,
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: Icons.subdirectory_arrow_right,
-                label: tr(context, 'Clipping'),
-                selected: active.clipped,
-                onTap: () => c.updateLayerProps((l) => l.clipped = !l.clipped),
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: Icons.opacity,
-                label: tr(context, 'Alpha lock'),
-                selected: active.alphaLock,
-                onTap: () =>
-                    c.updateLayerProps((l) => l.alphaLock = !l.alphaLock),
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: active.locked ? Icons.lock : Icons.lock_open,
-                label: tr(context, 'Lock'),
-                selected: active.locked,
-                onTap: () => c.updateLayerProps((l) => l.locked = !l.locked),
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: Icons.content_copy,
-                label: tr(context, 'Copy'),
-                onTap: () {
-                  if (c.copySelection()) c.toast(tr(context, 'Copied'));
-                },
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: Icons.layers_clear_outlined,
-                label: tr(context, 'Clear'),
-                onTap: _clearActive,
-              ),
-              const SizedBox(width: 6),
-              _actionChip(
-                t,
-                icon: Icons.delete_outline,
-                label: tr(context, 'Delete'),
-                enabled: count > 1,
-                danger: true,
-                onTap: _deleteActive,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
         // A drag is one undo step: the group opens on the first change and
         // closes when the pointer lifts (or the gesture is cancelled).
         Listener(
@@ -839,11 +859,73 @@ class _LayersPanelState extends State<LayersPanel> {
             },
           ),
         ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _actionChip(
+              t,
+              icon: Icons.gradient,
+              label: _blendName(context, active.blend),
+              onTap: _pickBlend,
+            ),
+            _actionChip(
+              t,
+              icon: Icons.subdirectory_arrow_right,
+              label: tr(context, 'Clipping'),
+              selected: active.clipped,
+              onTap: () => c.updateLayerProps((l) => l.clipped = !l.clipped),
+            ),
+            _actionChip(
+              t,
+              icon: Icons.opacity,
+              label: tr(context, 'Alpha lock'),
+              selected: active.alphaLock,
+              onTap: () =>
+                  c.updateLayerProps((l) => l.alphaLock = !l.alphaLock),
+            ),
+            _actionChip(
+              t,
+              icon: Icons.flip,
+              label: tr(context, 'Flip H'),
+              onTap: () => c.flipLayer(),
+            ),
+            _actionChip(
+              t,
+              icon: Icons.unfold_more,
+              label: tr(context, 'Flip V'),
+              onTap: () => c.flipLayer(horizontal: false),
+            ),
+            _actionChip(
+              t,
+              icon: Icons.content_copy,
+              label: tr(context, 'Copy'),
+              onTap: () {
+                if (c.copySelection()) c.toast(tr(context, 'Copied'));
+              },
+            ),
+            _actionChip(
+              t,
+              icon: Icons.layers_clear_outlined,
+              label: tr(context, 'Clear'),
+              onTap: _clearActive,
+            ),
+            _actionChip(
+              t,
+              icon: Icons.delete_outline,
+              label: tr(context, 'Delete'),
+              enabled: count > 1,
+              danger: true,
+              onTap: _deleteActive,
+            ),
+          ],
+        ),
       ],
     );
   }
 
-  Widget _list(PxTokens t, List<PaintLayer> layers) {
+  Widget _list(PxTokens t, List<PaintLayer> layers, {required bool isNarrow}) {
     return ReorderableListView.builder(
       buildDefaultDragHandles: false,
       padding: const EdgeInsets.only(top: 2, bottom: 2),
@@ -854,7 +936,15 @@ class _LayersPanelState extends State<LayersPanel> {
       },
       itemBuilder: (context, i) {
         final real = layers.length - 1 - i;
-        return _row(context, t, layers[real], i, real);
+        return _row(
+          context,
+          t,
+          layers[real],
+          i,
+          real,
+          layers.length,
+          isNarrow: isNarrow,
+        );
       },
     );
   }
@@ -873,25 +963,14 @@ class _LayersPanelState extends State<LayersPanel> {
           padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
           child: LayoutBuilder(
             builder: (context, constraints) {
-              final isCompact = constraints.maxWidth < 400;
+              final isNarrow = constraints.maxWidth < 320;
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   _headerActions(t),
                   const SizedBox(height: 8),
                   Expanded(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        _actionColumn(t, compact: isCompact),
-                        const SizedBox(width: 8),
-                        Expanded(child: _list(t, layers)),
-                        if (!isCompact) ...[
-                          const SizedBox(width: 4),
-                          _rail(t),
-                        ],
-                      ],
-                    ),
+                    child: _list(t, layers, isNarrow: isNarrow),
                   ),
                   const SizedBox(height: 8),
                   _bottom(t),

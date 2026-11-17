@@ -145,15 +145,18 @@ class _ColorPanelState extends State<ColorPanel> {
       height: size,
       child: LayoutBuilder(builder: (context, cc) {
         final s = Size(cc.maxWidth, cc.maxHeight);
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanDown: (d) => _pointer(d.localPosition, s, down: true),
-          onPanUpdate: (d) => _pointer(d.localPosition, s, down: false),
-          onPanEnd: (_) => _endWheelDrag(),
-          onPanCancel: _endWheelDrag,
-          child: CustomPaint(
-            size: s,
-            painter: _WheelPainter(_h, _s, _v, widget.c.color, t),
+        return MouseRegion(
+          cursor: SystemMouseCursors.precise,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onPanDown: (d) => _pointer(d.localPosition, s, down: true),
+            onPanUpdate: (d) => _pointer(d.localPosition, s, down: false),
+            onPanEnd: (_) => _endWheelDrag(),
+            onPanCancel: _endWheelDrag,
+            child: CustomPaint(
+              size: s,
+              painter: _WheelPainter(_h, _s, _v, widget.c.color, t),
+            ),
           ),
         );
       }),
@@ -349,6 +352,7 @@ class _ColorPanelState extends State<ColorPanel> {
     final prevLabel = _contrastOn(_previousColor, t);
     final curLabel = _contrastOn(cur, t);
     final changed = cur.toARGB32() != _previousColor.toARGB32();
+    final picking = widget.c.tool == ToolType.picker;
     return Row(
       children: [
         Expanded(
@@ -365,34 +369,38 @@ class _ColorPanelState extends State<ColorPanel> {
                 Expanded(
                   child: Tooltip(
                     message: tr(context, 'Tap to revert to previous color'),
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _revertToPrevious,
-                      child: CustomPaint(
-                        painter: const CheckerPainter(cell: 6),
-                        child: ColoredBox(
-                          color: _previousColor,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.center,
-                              children: [
-                                if (changed) ...[
-                                  Icon(Icons.undo_rounded,
-                                      size: 14, color: prevLabel),
-                                  const SizedBox(width: 4),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    tr(context, 'Previous'),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: Px.body(context, 11,
-                                        weight: FontWeight.w600,
-                                        color: prevLabel),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _revertToPrevious,
+                        child: CustomPaint(
+                          painter: const CheckerPainter(cell: 6),
+                          child: ColoredBox(
+                            color: _previousColor,
+                            child: Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 6),
+                              child: Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  if (changed) ...[
+                                    Icon(Icons.undo_rounded,
+                                        size: 14, color: prevLabel),
+                                    const SizedBox(width: 4),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      tr(context, 'Previous'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: Px.body(context, 11,
+                                          weight: FontWeight.w600,
+                                          color: prevLabel),
+                                    ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -407,7 +415,7 @@ class _ColorPanelState extends State<ColorPanel> {
                     child: ColoredBox(
                       color: cur,
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
                         child: Center(
                           child: Text(
                             tr(context, 'Current'),
@@ -425,7 +433,37 @@ class _ColorPanelState extends State<ColorPanel> {
             ),
           ),
         ),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
+        Tooltip(
+          message: tr(context, 'Eyedropper'),
+          child: Material(
+            color: picking ? t.accent : t.well,
+            borderRadius: BorderRadius.circular(14),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () {
+                widget.c.tool = ToolType.picker;
+                widget.c.notify();
+                widget.onClose?.call();
+              },
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                      color: picking ? t.accent : t.panelBorder),
+                ),
+                child: Icon(
+                  Icons.colorize_rounded,
+                  size: 20,
+                  color: picking ? t.onAccent : t.text,
+                ),
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
         Tooltip(
           message: tr(context, 'Add to palette'),
           child: Material(
@@ -437,7 +475,7 @@ class _ColorPanelState extends State<ColorPanel> {
               child: Container(
                 height: 44,
                 constraints: const BoxConstraints(minWidth: 44),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: t.panelBorder),
@@ -478,14 +516,28 @@ class _ColorPanelState extends State<ColorPanel> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Expanded(
-              child: Text(tr(context, 'Harmonies'),
-                  style: Px.body(context, 11,
-                      weight: FontWeight.w600, color: t.muted)),
+            Flexible(
+              child: Text(
+                tr(context, 'Harmonies'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Px.body(context, 11,
+                    weight: FontWeight.w600, color: t.muted),
+              ),
             ),
-            Text(tr(context, 'Comp · Analog · Triad'),
-                style: Px.body(context, 10, color: t.muted)),
+            const SizedBox(width: 8),
+            Flexible(
+              flex: 2,
+              child: Text(
+                tr(context, 'Comp · Analog · Triad'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: Px.body(context, 10, color: t.muted),
+              ),
+            ),
           ],
         ),
         const SizedBox(height: 6),
@@ -519,33 +571,15 @@ class _ColorPanelState extends State<ColorPanel> {
   }
 
   Widget _swatch(PxTokens t, Color color, double size,
-      {VoidCallback? onTap, VoidCallback? onLongPress}) {
+      {VoidCallback? onTap, VoidCallback? onRemove}) {
     final selected = color.toARGB32() == widget.c.color.toARGB32();
-    final hitSize = math.max(size, 40.0);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
+    return _ColorSwatchButton(
+      t: t,
+      color: color,
+      size: size,
+      selected: selected,
       onTap: onTap,
-      onLongPress: onLongPress,
-      child: SizedBox(
-        width: hitSize,
-        height: hitSize,
-        child: Center(
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOutCubic,
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: color,
-              border: Border.all(
-                color: selected ? t.text : t.panelBorder,
-                width: selected ? 2 : 1,
-              ),
-            ),
-          ),
-        ),
-      ),
+      onRemove: onRemove,
     );
   }
 
@@ -655,14 +689,28 @@ class _ColorPanelState extends State<ColorPanel> {
               _harmoniesRow(context, t),
               const SizedBox(height: 14),
               Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Expanded(
-                    child: Text(tr(context, 'Palette'),
-                        style: Px.body(context, 11,
-                            weight: FontWeight.w600, color: t.muted)),
+                  Flexible(
+                    child: Text(
+                      tr(context, 'Palette'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, 11,
+                          weight: FontWeight.w600, color: t.muted),
+                    ),
                   ),
-                  Text(tr(context, 'Long-press to remove'),
-                      style: Px.body(context, 10, color: t.muted)),
+                  const SizedBox(width: 8),
+                  Flexible(
+                    flex: 2,
+                    child: Text(
+                      tr(context, 'Long-press to remove'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: Px.body(context, 10, color: t.muted),
+                    ),
+                  ),
                 ],
               ),
               const SizedBox(height: 6),
@@ -673,25 +721,28 @@ class _ColorPanelState extends State<ColorPanel> {
                   for (var i = 0; i < c.palette.length; i++)
                     _swatch(t, c.palette[i], 30,
                         onTap: () => c.setColor(c.palette[i]),
-                        onLongPress: () => _removeFromPalette(i)),
+                        onRemove: () => _removeFromPalette(i)),
                   Tooltip(
                     message: tr(context, 'Add to palette'),
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _addToPalette,
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Center(
-                          child: Container(
-                            width: 30,
-                            height: 30,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: t.well,
-                              border: Border.all(color: t.panelBorder),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _addToPalette,
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Center(
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: t.well,
+                                border: Border.all(color: t.panelBorder),
+                              ),
+                              child: Icon(Icons.add, size: 16, color: t.muted),
                             ),
-                            child: Icon(Icons.add, size: 16, color: t.muted),
                           ),
                         ),
                       ),
@@ -736,19 +787,109 @@ class _ColorPanelState extends State<ColorPanel> {
   }
 }
 
+class _ColorSwatchButton extends StatefulWidget {
+  const _ColorSwatchButton({
+    required this.t,
+    required this.color,
+    required this.size,
+    required this.selected,
+    this.onTap,
+    this.onRemove,
+  });
+
+  final PxTokens t;
+  final Color color;
+  final double size;
+  final bool selected;
+  final VoidCallback? onTap;
+  final VoidCallback? onRemove;
+
+  @override
+  State<_ColorSwatchButton> createState() => _ColorSwatchButtonState();
+}
+
+class _ColorSwatchButtonState extends State<_ColorSwatchButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.t;
+    final hitSize = math.max(widget.size, 44.0);
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onLongPress: widget.onRemove,
+        onSecondaryTap: widget.onRemove,
+        child: SizedBox(
+          width: hitSize,
+          height: hitSize,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutCubic,
+                width: widget.size,
+                height: widget.size,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: widget.color,
+                  border: Border.all(
+                    color: widget.selected
+                        ? t.text
+                        : _hovered
+                            ? t.accent
+                            : t.panelBorder,
+                    width: widget.selected ? 2 : 1,
+                  ),
+                ),
+              ),
+              if (_hovered && widget.onRemove != null)
+                Positioned(
+                  top: 2,
+                  right: 2,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: widget.onRemove,
+                    child: Container(
+                      width: 16,
+                      height: 16,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: t.panel,
+                        border: Border.all(color: t.panelBorder),
+                      ),
+                      child: Icon(Icons.close, size: 10, color: t.text),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _WheelGeom {
+  static const double ringWidth = 22.0;
+
   _WheelGeom(Size size)
       : center = size.center(Offset.zero),
         outerR = size.shortestSide / 2 - 1,
-        midR = size.shortestSide / 2 - 8,
-        innerR = size.shortestSide / 2 - 15;
+        midR = size.shortestSide / 2 - 1 - ringWidth / 2,
+        innerR = size.shortestSide / 2 - 1 - ringWidth;
 
   final Offset center;
   final double outerR;
   final double midR;
   final double innerR;
 
-  double get side => (innerR - 8) * math.sqrt(2);
+  double get side => (innerR - 10) * math.sqrt(2);
 
   Rect get square =>
       Rect.fromCenter(center: center, width: side, height: side);
@@ -775,7 +916,7 @@ class _WheelPainter extends CustomPainter {
       g.midR,
       Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 14
+        ..strokeWidth = _WheelGeom.ringWidth
         ..shader = SweepGradient(colors: ringColors)
             .createShader(Rect.fromCircle(center: g.center, radius: g.midR)),
     );
@@ -822,9 +963,9 @@ class _WheelPainter extends CustomPainter {
     final a = h * math.pi / 180;
     final hp = g.center + Offset(math.cos(a), math.sin(a)) * g.midR;
     canvas.drawCircle(
-        hp, 9, Paint()..color = Colors.black.withValues(alpha: 0.25));
-    canvas.drawCircle(hp, 7.5, Paint()..color = Colors.white);
-    canvas.drawCircle(hp, 5.5, Paint()..color = hueColor);
+        hp, 10.5, Paint()..color = Colors.black.withValues(alpha: 0.25));
+    canvas.drawCircle(hp, 9, Paint()..color = Colors.white);
+    canvas.drawCircle(hp, 6.5, Paint()..color = hueColor);
   }
 
   @override

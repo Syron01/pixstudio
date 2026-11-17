@@ -127,30 +127,42 @@ class PxPill extends StatelessWidget {
         : filled
             ? t.pillText
             : t.text;
-    return Material(
-      color: fill,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Container(
-          padding: EdgeInsets.symmetric(
-            horizontal: small ? 14 : 20,
-            vertical: small ? 8 : 12,
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icon != null) ...[
-                Icon(icon, size: small ? 14 : 16, color: fg),
-                const SizedBox(width: 8),
-              ],
-              Text(
-                label,
-                style: Px.body(context, small ? 12 : 14,
-                    weight: FontWeight.w600, color: fg),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Material(
+        color: fill,
+        borderRadius: BorderRadius.circular(999),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: small ? 40 : 44),
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: Padding(
+                padding: EdgeInsets.symmetric(
+                  horizontal: small ? 14 : 20,
+                  vertical: small ? 8 : 10,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (icon != null) ...[
+                      Icon(icon, size: small ? 14 : 16, color: fg),
+                      const SizedBox(width: 8),
+                    ],
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, small ? 12 : 14,
+                          weight: FontWeight.w600, color: fg),
+                    ),
+                  ],
+                ),
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -208,17 +220,22 @@ class PxSlider extends StatelessWidget {
         builder: (context, c) {
           final w = c.maxWidth;
           void set(Offset local) {
-            final v = ((local.dx - 14) / (w - 28)).clamp(0.0, 1.0);
+            final usable = w - 28;
+            if (usable <= 0) return;
+            final v = ((local.dx - 14) / usable).clamp(0.0, 1.0);
             onChanged(min + v * (max - min));
           }
 
-          return GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onPanDown: (d) => set(d.localPosition),
-            onPanUpdate: (d) => set(d.localPosition),
-            child: CustomPaint(
-              size: Size(w, 36),
-              painter: PxTrackPainter(f, t, checker: checker),
+          return MouseRegion(
+            cursor: SystemMouseCursors.grab,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onPanDown: (d) => set(d.localPosition),
+              onPanUpdate: (d) => set(d.localPosition),
+              child: CustomPaint(
+                size: Size(w, 36),
+                painter: PxTrackPainter(f, t, checker: checker),
+              ),
             ),
           );
         },
@@ -230,7 +247,7 @@ class PxSlider extends StatelessWidget {
       children: [
         if (label != null)
           Padding(
-            padding: const EdgeInsets.only(left: 2, right: 52),
+            padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
@@ -239,6 +256,7 @@ class PxSlider extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: Px.body(context, 15, color: t.text)),
                 ),
+                const SizedBox(width: 8),
                 Text(
                   format != null ? format!(value) : value.round().toString(),
                   style: Px.body(context, 14, color: t.text),
@@ -250,9 +268,7 @@ class PxSlider extends StatelessWidget {
           children: [
             if (buttons)
               PxRoundButton(icon: Icons.remove, onTap: () => nudge(-_step)),
-            if (buttons) const SizedBox(width: 4),
             Expanded(child: track),
-            if (buttons) const SizedBox(width: 4),
             if (buttons)
               PxRoundButton(icon: Icons.add, onTap: () => nudge(_step)),
           ],
@@ -269,28 +285,52 @@ class PxRoundButton extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.size = 30,
+    this.tooltip,
   });
 
   final IconData icon;
   final VoidCallback onTap;
   final double size;
+  final String? tooltip;
 
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        width: size,
-        height: size,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: t.pill,
+    final hit = size > 44 ? size : 44.0;
+    Widget button = MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: Semantics(
+        button: true,
+        label: tooltip,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minWidth: hit, minHeight: hit),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: Container(
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: t.pill,
+                  ),
+                  child: Icon(icon, size: size * 0.62, color: t.pillText),
+                ),
+              ),
+            ),
+          ),
         ),
-        child: Icon(icon, size: size * 0.62, color: t.pillText),
       ),
     );
+    if (tooltip != null) {
+      button = Tooltip(message: tooltip!, child: button);
+    }
+    return button;
   }
 }
 
@@ -373,35 +413,41 @@ class PxSegmented extends StatelessWidget {
     final t = Px.of(context);
     Widget seg(int i) {
       final sel = i == index;
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => onChanged(i),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 150),
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            color: sel ? t.panel : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (icons != null) ...[
-                Icon(icons![i], size: 15, color: sel ? t.text : t.muted),
-                const SizedBox(width: 6),
-              ],
-              Flexible(
-                child: Text(
-                  labels[i],
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: Px.body(context, 14,
-                      weight: sel ? FontWeight.w600 : FontWeight.w400,
-                      color: sel ? t.text : t.muted),
-                ),
+      return MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => onChanged(i),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: sel ? t.panel : Colors.transparent,
+                borderRadius: BorderRadius.circular(8),
               ),
-            ],
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (icons != null && i < icons!.length) ...[
+                    Icon(icons![i], size: 15, color: sel ? t.text : t.muted),
+                    const SizedBox(width: 6),
+                  ],
+                  Flexible(
+                    child: Text(
+                      labels[i],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Px.body(context, 14,
+                          weight: sel ? FontWeight.w600 : FontWeight.w400,
+                          color: sel ? t.text : t.muted),
+                    ),
+                  ),
+                ],
+              ),
+            ),
           ),
         ),
       );

@@ -1,9 +1,13 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../state/editor_controller.dart';
+import '../dialogs/crop_resize_dialog.dart';
 import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
+import 'ibis_chrome.dart';
 
 class TopBar extends StatelessWidget {
   const TopBar({
@@ -28,41 +32,77 @@ class TopBar extends StatelessWidget {
   /// the view controls (zoom, fit, rotate, mirror, grid).
   final bool compact;
 
+  Widget _circle({
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+    bool selected = false,
+    Color? color,
+  }) {
+    return MouseRegion(
+      cursor: onTap != null ? SystemMouseCursors.click : SystemMouseCursors.basic,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        child: GlassCircle(
+          icon: icon,
+          tooltip: tooltip,
+          size: 44,
+          selected: selected,
+          onTap: onTap,
+          color: color,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    final undo = GlassCircle(
+    final undo = _circle(
       icon: Icons.undo_rounded,
       tooltip: '${tr(context, 'Undo')} (Ctrl+Z)',
-      size: compact ? 40 : 38,
       onTap: c.undo.canUndo ? c.undoAction : null,
       color: c.undo.canUndo ? null : t.muted,
     );
-    final redo = GlassCircle(
+    final redo = _circle(
       icon: Icons.redo_rounded,
       tooltip: '${tr(context, 'Redo')} (Ctrl+Y)',
-      size: compact ? 40 : 38,
       onTap: c.undo.canRedo ? c.redoAction : null,
       color: c.undo.canRedo ? null : t.muted,
     );
-    final more = GlassCircle(
+    final more = _circle(
       icon: Icons.more_horiz_rounded,
       tooltip: tr(context, 'More'),
-      size: compact ? 40 : 38,
       onTap: () => _menu(context),
     );
-    final back = GlassCircle(
+    final back = _circle(
       icon: Icons.arrow_back_rounded,
       tooltip: tr(context, 'Gallery'),
-      size: compact ? 40 : 38,
       onTap: onBack,
     );
-    final title = GestureDetector(
-      onTap: () => _rename(context),
-      child: Text(
-        c.doc.name,
-        overflow: TextOverflow.ellipsis,
-        style: Px.body(context, 14, weight: FontWeight.w600),
+    final title = Tooltip(
+      message: tr(context, 'Rename'),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => _rename(context),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              widthFactor: compact ? null : 1.0,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Text(
+                  c.doc.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.body(context, 14, weight: FontWeight.w600),
+                ),
+              ),
+            ),
+          ),
+        ),
       ),
     );
 
@@ -73,7 +113,7 @@ class TopBar extends StatelessWidget {
         child: Row(
           children: [
             back,
-            const SizedBox(width: 6),
+            const SizedBox(width: 4),
             Expanded(child: title),
             const SizedBox(width: 4),
             undo,
@@ -88,68 +128,76 @@ class TopBar extends StatelessWidget {
 
     return GlassPanel(
       radius: 999,
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
           back,
-          const SizedBox(width: 8),
+          const SizedBox(width: 6),
           ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 180),
             child: title,
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 10),
           undo,
           const SizedBox(width: 6),
           redo,
-          const SizedBox(width: 12),
-          GlassCircle(
+          const SizedBox(width: 10),
+          _circle(
             icon: Icons.remove_rounded,
             tooltip: tr(context, 'Zoom out'),
-            size: 38,
             onTap: () => c.zoomBy(1 / 1.2),
           ),
-          const SizedBox(width: 6),
-          GestureDetector(
-            onTap: c.fitView,
-            child: SizedBox(
-              width: 52,
-              child: Text(
-                '${(c.zoom * 100).round()}%',
-                textAlign: TextAlign.center,
-                style: Px.body(context, 12, color: t.muted),
+          const SizedBox(width: 4),
+          Tooltip(
+            message: tr(context, 'Fit to screen'),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: c.fitView,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+                  child: SizedBox(
+                    width: 52,
+                    height: 44,
+                    child: Center(
+                      child: Text(
+                        '${(c.zoom * 100).round()}%',
+                        textAlign: TextAlign.center,
+                        style: Px.body(context, 12, color: t.muted),
+                      ),
+                    ),
+                  ),
+                ),
               ),
             ),
           ),
-          const SizedBox(width: 6),
-          GlassCircle(
+          const SizedBox(width: 4),
+          _circle(
             icon: Icons.add_rounded,
             tooltip: tr(context, 'Zoom in'),
-            size: 38,
             onTap: () => c.zoomBy(1.2),
           ),
           const SizedBox(width: 6),
-          GlassCircle(
+          _circle(
             icon: Icons.fit_screen_rounded,
             tooltip: tr(context, 'Fit'),
-            size: 38,
             onTap: c.fitView,
           ),
           const SizedBox(width: 6),
-          GlassCircle(
+          _circle(
             icon: Icons.rotate_90_degrees_cw_rounded,
             tooltip: tr(context, 'Rotate view'),
-            size: 38,
             onTap: () {
               c.rotation = (c.rotation + 15) % 360;
               c.notify();
             },
           ),
           const SizedBox(width: 6),
-          GlassCircle(
+          _circle(
             icon: Icons.flip_rounded,
             tooltip: tr(context, 'Mirror view'),
-            size: 38,
             selected: c.mirror,
             onTap: () {
               c.mirror = !c.mirror;
@@ -157,10 +205,9 @@ class TopBar extends StatelessWidget {
             },
           ),
           const SizedBox(width: 6),
-          GlassCircle(
+          _circle(
             icon: Icons.grid_4x4_rounded,
             tooltip: tr(context, 'Grid'),
-            size: 38,
             selected: c.grid,
             onTap: () {
               c.grid = !c.grid;
@@ -174,143 +221,188 @@ class TopBar extends StatelessWidget {
     );
   }
 
-  void _rename(BuildContext context) {
-    final controller = TextEditingController(text: c.doc.name);
-    showPxDialog(
-      context,
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(tr(context, 'Rename'), style: Px.display(context, 20)),
-          const SizedBox(height: 12),
-          PxField(controller: controller, autofocus: true),
-          const SizedBox(height: 16),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              PxPill(
-                label: tr(context, 'Save'),
-                onTap: () {
-                  c.doc.name = controller.text.trim().isEmpty
-                      ? c.doc.name
-                      : controller.text.trim();
-                  c.notify();
-                  Navigator.pop(context);
-                },
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+  Future<void> _rename(BuildContext context) => showRenameDialog(context, c);
 
   void _menu(BuildContext context) {
-    showPxSheet(
+    showPxSheet<void>(
       context,
       Material(
         type: MaterialType.transparency,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (compact) ...[
-                _item(
-                  context,
-                  Icons.fit_screen_rounded,
-                  tr(context, 'Fit'),
-                  () {
-                    Navigator.pop(context);
-                    c.fitView();
-                  },
-                ),
-                _item(context, Icons.add_rounded, tr(context, 'Zoom in'), () {
-                  Navigator.pop(context);
-                  c.zoomBy(1.2);
-                }),
-                _item(
-                  context,
-                  Icons.remove_rounded,
-                  tr(context, 'Zoom out'),
-                  () {
-                    Navigator.pop(context);
-                    c.zoomBy(1 / 1.2);
-                  },
-                ),
-                _item(
-                  context,
-                  Icons.rotate_90_degrees_cw_rounded,
-                  tr(context, 'Rotate view'),
-                  () {
-                    Navigator.pop(context);
-                    c.rotation = (c.rotation + 15) % 360;
-                    c.notify();
-                  },
-                ),
-                _item(
-                  context,
-                  Icons.flip_rounded,
-                  tr(context, 'Mirror view'),
-                  () {
-                    Navigator.pop(context);
-                    c.mirror = !c.mirror;
-                    c.notify();
-                  },
-                ),
-                _item(context, Icons.grid_4x4_rounded, tr(context, 'Grid'), () {
-                  Navigator.pop(context);
-                  c.grid = !c.grid;
-                  c.notify();
-                }),
-              ],
-              _item(
-                context,
-                Icons.image_rounded,
-                tr(context, 'Import image'),
-                () {
-                  Navigator.pop(context);
-                  onImport();
-                },
+        child: Builder(
+          builder: (sheetCtx) {
+            final maxH = math.min(
+              620.0,
+              MediaQuery.sizeOf(sheetCtx).height * 0.78,
+            );
+            return ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxH),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (compact) ...[
+                            _item(
+                              sheetCtx,
+                              Icons.fit_screen_rounded,
+                              tr(sheetCtx, 'Fit'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.fitView();
+                              },
+                            ),
+                            _item(
+                              sheetCtx,
+                              Icons.add_rounded,
+                              tr(sheetCtx, 'Zoom in'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.zoomBy(1.2);
+                              },
+                            ),
+                            _item(
+                              sheetCtx,
+                              Icons.remove_rounded,
+                              tr(sheetCtx, 'Zoom out'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.zoomBy(1 / 1.2);
+                              },
+                            ),
+                            _item(
+                              sheetCtx,
+                              Icons.rotate_90_degrees_cw_rounded,
+                              tr(sheetCtx, 'Rotate view'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.rotation = (c.rotation + 15) % 360;
+                                c.notify();
+                              },
+                            ),
+                            _item(
+                              sheetCtx,
+                              Icons.flip_rounded,
+                              tr(sheetCtx, 'Mirror view'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.mirror = !c.mirror;
+                                c.notify();
+                              },
+                            ),
+                            _item(
+                              sheetCtx,
+                              Icons.grid_4x4_rounded,
+                              tr(sheetCtx, 'Grid'),
+                              () {
+                                Navigator.pop(sheetCtx);
+                                c.grid = !c.grid;
+                                c.notify();
+                              },
+                            ),
+                          ],
+                          _item(
+                            sheetCtx,
+                            Icons.crop_rounded,
+                            tr(sheetCtx, 'Crop & Resize'),
+                            () async {
+                              Navigator.pop(sheetCtx);
+                              if (!context.mounted) return;
+                              final res = await showCropResizeDialog(context, c);
+                              if (res != null) {
+                                c.resizeCanvas(
+                                  res.width,
+                                  res.height,
+                                  resample: res.resample,
+                                  align: res.align,
+                                );
+                              }
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.image_rounded,
+                            tr(sheetCtx, 'Import image'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              onImport();
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.ios_share_rounded,
+                            tr(sheetCtx, 'Export'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              onExport();
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.tune_rounded,
+                            tr(sheetCtx, 'Filters'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              onShowTab('filters');
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.animation_rounded,
+                            tr(sheetCtx, 'Animation'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              onShowTab('animation');
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.save_rounded,
+                            tr(sheetCtx, 'Save'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              c.saveNow();
+                              c.toast(tr(sheetCtx, 'Saved'));
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.keyboard_rounded,
+                            tr(sheetCtx, 'Keyboard Shortcuts'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              if (!context.mounted) return;
+                              showShortcutsDialog(context);
+                            },
+                          ),
+                          _item(
+                            sheetCtx,
+                            Icons.settings_rounded,
+                            tr(sheetCtx, 'Settings'),
+                            () {
+                              Navigator.pop(sheetCtx);
+                              onSettings();
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: PxPill(
+                      label: tr(sheetCtx, 'Close'),
+                      filled: false,
+                      onTap: () => Navigator.pop(sheetCtx),
+                    ),
+                  ),
+                ],
               ),
-              _item(
-                context,
-                Icons.ios_share_rounded,
-                tr(context, 'Export'),
-                () {
-                  Navigator.pop(context);
-                  onExport();
-                },
-              ),
-              _item(context, Icons.tune_rounded, tr(context, 'Filters'), () {
-                Navigator.pop(context);
-                onShowTab('filters');
-              }),
-              _item(
-                context,
-                Icons.animation_rounded,
-                tr(context, 'Animation'),
-                () {
-                  Navigator.pop(context);
-                  onShowTab('animation');
-                },
-              ),
-              _item(context, Icons.save_rounded, tr(context, 'Save'), () {
-                Navigator.pop(context);
-                c.saveNow();
-                c.toast(tr(context, 'Saved'));
-              }),
-              _item(
-                context,
-                Icons.settings_rounded,
-                tr(context, 'Settings'),
-                () {
-                  Navigator.pop(context);
-                  onSettings();
-                },
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );
@@ -323,11 +415,14 @@ class TopBar extends StatelessWidget {
     VoidCallback onTap,
   ) {
     final t = Px.of(context);
-    return ListTile(
-      leading: Icon(icon, color: t.text, size: 20),
-      title: Text(label, style: Px.body(context, 14)),
-      onTap: onTap,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: ListTile(
+        leading: Icon(icon, color: t.text, size: 20),
+        title: Text(label, style: Px.body(context, 14)),
+        onTap: onTap,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      ),
     );
   }
 }

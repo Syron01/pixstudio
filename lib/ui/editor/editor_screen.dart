@@ -255,11 +255,38 @@ class _EditorScreenState extends State<EditorScreen> {
         return _ReferenceWindow(c: c, onClose: close, onDrag: drag);
       default:
         return IbisWindow(
-          title: tr(context, 'Tools'),
+          title: _toolTitle(context, c.tool),
           onClose: close,
           onDrag: drag,
           child: ToolOptionsPanel(c: c),
         );
+    }
+  }
+
+  String _toolTitle(BuildContext context, ToolType tool) {
+    switch (tool) {
+      case ToolType.brush:
+        return tr(context, 'Brush');
+      case ToolType.smudge:
+        return tr(context, 'Smudge');
+      case ToolType.eraser:
+        return tr(context, 'Eraser');
+      case ToolType.fill:
+        return tr(context, 'Fill');
+      case ToolType.picker:
+        return tr(context, 'Eyedropper');
+      case ToolType.select:
+        return tr(context, 'Selection');
+      case ToolType.transform:
+        return tr(context, 'Transform');
+      case ToolType.move:
+        return tr(context, 'Move');
+      case ToolType.shape:
+        return tr(context, 'Shapes');
+      case ToolType.text:
+        return tr(context, 'Text');
+      case ToolType.hand:
+        return tr(context, 'Hand');
     }
   }
 
@@ -372,6 +399,31 @@ class _EditorScreenState extends State<EditorScreen> {
       }
       return KeyEventResult.handled;
     }
+    if (c.transforming && !_typing) {
+      if (e is KeyDownEvent &&
+          (e.logicalKey == LogicalKeyboardKey.enter ||
+              e.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+        c.commitTransform();
+        return KeyEventResult.handled;
+      }
+      if (e is KeyDownEvent || e is KeyRepeatEvent) {
+        final step = HardwareKeyboard.instance.isShiftPressed ? 10.0 : 1.0;
+        switch (e.logicalKey) {
+          case LogicalKeyboardKey.arrowUp:
+            c.transformNudge(0, -step);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.arrowDown:
+            c.transformNudge(0, step);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.arrowLeft:
+            c.transformNudge(-step, 0);
+            return KeyEventResult.handled;
+          case LogicalKeyboardKey.arrowRight:
+            c.transformNudge(step, 0);
+            return KeyEventResult.handled;
+        }
+      }
+    }
     return KeyEventResult.ignored;
   }
 
@@ -425,7 +477,7 @@ class _EditorScreenState extends State<EditorScreen> {
                     : c.procreateMode
                         ? EdgeInsets.only(
                             top: pad.top + 48,
-                            bottom: pad.bottom + 8,
+                            bottom: pad.bottom + 8 + (_fx ? kFxDockHeight : 0),
                             left: c.rightHanded ? 8 : (pad.left + 54),
                             right: c.rightHanded ? (pad.right + 54) : 8,
                           )
@@ -909,7 +961,7 @@ class _EditorScreenState extends State<EditorScreen> {
         child: InkWell(
           onTap: onTap,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 44),
+            constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -933,12 +985,22 @@ class _EditorScreenState extends State<EditorScreen> {
     }
 
     final btns = [
+      opBtn(
+        c.transformUniform ? Icons.lock_outline_rounded : Icons.lock_open_rounded,
+        c.transformUniform ? tr(context, 'Uniform') : tr(context, 'Freeform'),
+        () {
+          c.transformUniform = !c.transformUniform;
+          c.notify();
+        },
+        selected: c.transformUniform,
+      ),
+      opBtn(Icons.restart_alt_rounded, tr(context, 'Reset'), c.resetTransform),
+      opBtn(Icons.fit_screen_rounded, tr(context, 'Fit'), c.transformFitToCanvas),
+      opBtn(Icons.filter_center_focus_rounded, tr(context, 'Center'),
+          c.transformCenter),
       opBtn(Icons.flip_rounded, tr(context, 'Flip H'), c.transformFlipH),
       opBtn(Icons.swap_vert_rounded, tr(context, 'Flip V'), c.transformFlipV),
       opBtn(Icons.rotate_right_rounded, '90°', c.transformRotate90),
-      opBtn(Icons.filter_center_focus_rounded, tr(context, 'Center'),
-          c.transformCenter),
-      opBtn(Icons.fit_screen_rounded, tr(context, 'Fit'), c.transformFitToCanvas),
       opBtn(
         Icons.straighten_rounded,
         tr(context, 'Snap'),
@@ -951,7 +1013,7 @@ class _EditorScreenState extends State<EditorScreen> {
       opBtn(Icons.close_rounded, tr(context, 'Cancel'), c.cancelTransform),
       opBtn(
         Icons.check_rounded,
-        tr(context, 'Apply'),
+        tr(context, 'Done'),
         c.commitTransform,
         primary: true,
       ),
@@ -1168,47 +1230,84 @@ class _EditorScreenState extends State<EditorScreen> {
             children: [
               header(tr(context, 'Stabilizer')),
               const SizedBox(height: 8),
-              PxSlider(
-                label: tr(context, 'Stabilizer'),
-                value: c.stabilizer.toDouble(),
-                min: 0,
-                max: 10,
-                step: 1,
-                format: (v) => v.round().toString(),
-                onChanged: (v) {
-                  c.stabilizer = v.round();
-                  c.notify();
-                },
-              ),
-              const SizedBox(height: 10),
-              PxSegmented(
-                labels: [
-                  tr(context, 'Real-time'),
-                  tr(context, 'Post-correction'),
-                ],
-                icons: const [Icons.bolt, Icons.tune],
-                index: StabilizerMode.values.indexOf(c.stabilizerMode),
-                onChanged: (i) {
-                  c.stabilizerMode = StabilizerMode.values[i];
-                  c.notify();
-                },
-              ),
-              const SizedBox(height: 8),
-              IbisToggleRow(
-                label: tr(context, 'Fade in'),
-                value: c.fadeIn,
-                onChanged: (v) {
-                  c.fadeIn = v;
-                  c.notify();
-                },
-              ),
-              IbisToggleRow(
-                label: tr(context, 'Fade out'),
-                value: c.fadeOut,
-                onChanged: (v) {
-                  c.fadeOut = v;
-                  c.notify();
-                },
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      PxSlider(
+                        label: tr(context, 'Stabilizer'),
+                        value: c.stabilizer.toDouble(),
+                        min: 0,
+                        max: 10,
+                        step: 1,
+                        format: (v) => v.round().toString(),
+                        onChanged: (v) {
+                          c.stabilizer = v.round();
+                          c.notify();
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      PxSegmented(
+                        expand: true,
+                        labels: [
+                          tr(context, 'Real-time'),
+                          tr(context, 'Post-correction'),
+                          tr(context, 'Lazy Rope'),
+                        ],
+                        icons: const [
+                          Icons.bolt,
+                          Icons.tune,
+                          Icons.gesture_rounded,
+                        ],
+                        index: StabilizerMode.values.indexOf(c.stabilizerMode),
+                        onChanged: (i) {
+                          c.stabilizerMode = StabilizerMode.values[i];
+                          c.notify();
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      IbisToggleRow(
+                        label: tr(context, 'Fade in'),
+                        value: c.fadeIn,
+                        onChanged: (v) {
+                          c.fadeIn = v;
+                          c.notify();
+                        },
+                      ),
+                      IbisToggleRow(
+                        label: tr(context, 'Fade out'),
+                        value: c.fadeOut,
+                        onChanged: (v) {
+                          c.fadeOut = v;
+                          c.notify();
+                        },
+                      ),
+                      const SizedBox(height: 6),
+                      IbisToggleRow(
+                        label: tr(context, 'Pressure'),
+                        value: c.pressureEnabled,
+                        onChanged: (v) {
+                          c.pressureEnabled = v;
+                          c.notify();
+                        },
+                      ),
+                      PxSlider(
+                        label: tr(context, 'Pressure sensitivity'),
+                        value: c.pressureGamma.clamp(0.3, 2.5),
+                        min: 0.3,
+                        max: 2.5,
+                        step: 0.05,
+                        format: (v) => v.toStringAsFixed(2),
+                        onChanged: (v) {
+                          c.pressureGamma = v;
+                          c.notify();
+                        },
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ],
           )
@@ -1260,48 +1359,269 @@ class _TransformOverlay extends StatefulWidget {
 class _TransformOverlayState extends State<_TransformOverlay> {
   Affine? _start;
   Offset? _startCanvas;
-  String _mode = 'move';
+  String? _activeMode;
+  int _activePointers = 0;
+  double _baseScale = 1.0;
+  double _baseRotation = 0.0;
+  int _signX = 0;
+  int _signY = 0;
+  Offset _handleSrc = Offset.zero;
 
   EditorController get c => widget.c;
-
-  Offset _center() => c.transformBounds.center;
 
   Offset _toLocal(Offset global) {
     final box = context.findRenderObject() as RenderBox?;
     return box != null ? box.globalToLocal(global) : global;
   }
 
-  void _down(String mode, Offset global) {
-    _mode = mode;
-    _start = c.transform;
-    _startCanvas = c.screenToCanvas(_toLocal(global));
+  static Offset _map(Affine m, Offset p) => m.applyPoint(p.dx, p.dy);
+
+  static Affine _scaleLocal(Affine m, double sx, double sy, Offset srcCenter) =>
+      Affine(
+        m.a * sx,
+        m.b * sy,
+        m.c * sx,
+        m.d * sy,
+        m.tx + m.a * srcCenter.dx * (1 - sx) + m.b * srcCenter.dy * (1 - sy),
+        m.ty + m.c * srcCenter.dx * (1 - sx) + m.d * srcCenter.dy * (1 - sy),
+      );
+
+  static Affine _rotateWorld(Affine m, double deg, Offset worldPivot) {
+    final r = deg * math.pi / 180.0;
+    final cos = math.cos(r);
+    final sin = math.sin(r);
+    final cx = worldPivot.dx;
+    final cy = worldPivot.dy;
+    return Affine(
+      m.a * cos - m.c * sin,
+      m.b * cos - m.d * sin,
+      m.a * sin + m.c * cos,
+      m.b * sin + m.d * cos,
+      cx + (m.tx - cx) * cos - (m.ty - cy) * sin,
+      cy + (m.tx - cx) * sin + (m.ty - cy) * cos,
+    );
   }
 
-  void _update(Offset global) {
-    if (_start == null || _startCanvas == null) return;
+  void _endDrag() {
+    if (_activeMode == null && _start == null) return;
+    setState(() {
+      _activeMode = null;
+      _start = null;
+      _startCanvas = null;
+      _activePointers = 0;
+      _baseScale = 1.0;
+      _baseRotation = 0.0;
+    });
+  }
+
+  void _downHandle(
+    String mode,
+    Offset global, {
+    int signX = 0,
+    int signY = 0,
+    Offset handleSrc = Offset.zero,
+  }) {
+    setState(() {
+      _activeMode = mode;
+      _start = c.transform;
+      _startCanvas = c.screenToCanvas(_toLocal(global));
+      _signX = signX;
+      _signY = signY;
+      _handleSrc = handleSrc;
+    });
+  }
+
+  void _updateHandle(Offset global) {
+    final s = _start;
+    final startCanvas = _startCanvas;
+    if (s == null || startCanvas == null) return;
     final cur = c.screenToCanvas(_toLocal(global));
-    final center = _center();
-    switch (_mode) {
-      case 'move':
-        final d = cur - _startCanvas!;
-        c.setTransformWithSnap(_start!.translate(d.dx, d.dy));
-      case 'scale':
-        final d0 = (_startCanvas! - center).distance;
-        final d1 = (cur - center).distance;
-        if (d0 > 4) {
-          final f = (d1 / d0).clamp(0.05, 40.0);
-          c.setTransformWithSnap(_start!.scale(f, f, center.dx, center.dy));
+    final b = c.transformBounds;
+    final srcCenter = b.center;
+    final worldCenter = _map(s, srcCenter);
+
+    switch (_activeMode) {
+      case 'corner':
+        if (c.transformUniform) {
+          final cornerWorld = _map(s, _handleSrc);
+          final diag = cornerWorld - worldCenter;
+          final d0 = startCanvas - worldCenter;
+          final d1 = cur - worldCenter;
+          var f = 1.0;
+          if (diag.distance > 2.0) {
+            final u = diag / diag.distance;
+            final proj0 = d0.dx * u.dx + d0.dy * u.dy;
+            final proj1 = d1.dx * u.dx + d1.dy * u.dy;
+            if (proj0.abs() > 2.0) {
+              f = (proj1 / proj0).clamp(0.05, 40.0);
+            } else if (d0.distance > 2.0) {
+              f = (d1.distance / d0.distance).clamp(0.05, 40.0);
+            }
+          } else if (d0.distance > 2.0) {
+            f = (d1.distance / d0.distance).clamp(0.05, 40.0);
+          }
+          c.setTransform(_scaleLocal(s, f, f, srcCenter));
+        } else {
+          final det = s.det;
+          final hw = b.width / 2;
+          final hh = b.height / 2;
+          if (det.abs() < 1e-8 || hw < 1e-4 || hh < 1e-4) return;
+          final delta = cur - startCanvas;
+          final dSrcX = (s.d * delta.dx - s.b * delta.dy) / det;
+          final dSrcY = (-s.c * delta.dx + s.a * delta.dy) / det;
+          final sx = (1.0 + dSrcX / (_signX * hw)).clamp(0.05, 40.0);
+          final sy = (1.0 + dSrcY / (_signY * hh)).clamp(0.05, 40.0);
+          c.setTransform(_scaleLocal(s, sx, sy, srcCenter));
         }
+      case 'edge':
+        final det = s.det;
+        final hw = b.width / 2;
+        final hh = b.height / 2;
+        if (det.abs() < 1e-8 || hw < 1e-4 || hh < 1e-4) return;
+        final delta = cur - startCanvas;
+        final dSrcX = (s.d * delta.dx - s.b * delta.dy) / det;
+        final dSrcY = (-s.c * delta.dx + s.a * delta.dy) / det;
+        final sx = _signX != 0
+            ? (1.0 + dSrcX / (_signX * hw)).clamp(0.05, 40.0)
+            : 1.0;
+        final sy = _signY != 0
+            ? (1.0 + dSrcY / (_signY * hh)).clamp(0.05, 40.0)
+            : 1.0;
+        c.setTransform(_scaleLocal(s, sx, sy, srcCenter));
       case 'rotate':
         final a0 = math.atan2(
-          _startCanvas!.dy - center.dy,
-          _startCanvas!.dx - center.dx,
+          startCanvas.dy - worldCenter.dy,
+          startCanvas.dx - worldCenter.dx,
         );
-        final a1 = math.atan2(cur.dy - center.dy, cur.dx - center.dx);
-        c.setTransformWithSnap(
-          _start!.rotate((a1 - a0) * 180 / math.pi, center.dx, center.dy),
+        final a1 = math.atan2(
+          cur.dy - worldCenter.dy,
+          cur.dx - worldCenter.dx,
         );
+        var deltaDeg = (a1 - a0) * 180.0 / math.pi;
+        while (deltaDeg > 180) {
+          deltaDeg -= 360;
+        }
+        while (deltaDeg < -180) {
+          deltaDeg += 360;
+        }
+        if (c.snapEnabled) {
+          final baseDeg = math.atan2(s.c, s.a) * 180.0 / math.pi;
+          final snappedTotal = ((baseDeg + deltaDeg) / 15.0).round() * 15.0;
+          deltaDeg = snappedTotal - baseDeg;
+        }
+        c.setTransform(_rotateWorld(s, deltaDeg, worldCenter));
     }
+  }
+
+  void _onBodyScaleStart(ScaleStartDetails d) {
+    setState(() {
+      _activePointers = d.pointerCount;
+      _activeMode = d.pointerCount >= 2 ? 'pinch' : 'move';
+      _start = c.transform;
+      _startCanvas = c.screenToCanvas(_toLocal(d.focalPoint));
+      _baseScale = 1.0;
+      _baseRotation = 0.0;
+    });
+  }
+
+  void _onBodyScaleUpdate(ScaleUpdateDetails d) {
+    if (_start == null || _startCanvas == null) return;
+    if (d.pointerCount != _activePointers) {
+      setState(() {
+        _activePointers = d.pointerCount;
+        _activeMode = d.pointerCount >= 2 ? 'pinch' : 'move';
+        _start = c.transform;
+        _startCanvas = c.screenToCanvas(_toLocal(d.focalPoint));
+        _baseScale = d.scale;
+        _baseRotation = d.rotation;
+      });
+      return;
+    }
+    final cur = c.screenToCanvas(_toLocal(d.focalPoint));
+    final isMulti = d.pointerCount >= 2 ||
+        (d.scale - _baseScale).abs() > 0.001 ||
+        (d.rotation - _baseRotation).abs() > 0.001;
+    if (isMulti) {
+      final relScale =
+          (_baseScale > 0.001 ? d.scale / _baseScale : d.scale).clamp(0.05, 40.0);
+      var rotDeg = (d.rotation - _baseRotation) * 180.0 / math.pi;
+      if (c.mirror) rotDeg = -rotDeg;
+      var next = _start!.scale(relScale, relScale, _startCanvas!.dx, _startCanvas!.dy);
+      if (rotDeg.abs() > 0.01) {
+        next = _rotateWorld(next, rotDeg, _startCanvas!);
+      }
+      final delta = cur - _startCanvas!;
+      c.setTransformWithSnap(next.translate(delta.dx, delta.dy));
+    } else {
+      final delta = cur - _startCanvas!;
+      c.setTransformWithSnap(_start!.translate(delta.dx, delta.dy));
+    }
+  }
+
+  static SystemMouseCursor _resizeCursor(Offset outward) {
+    if (outward.distanceSquared < 1e-4) return SystemMouseCursors.resizeLeftRight;
+    final deg = (math.atan2(outward.dy, outward.dx) * 180.0 / math.pi) % 180.0;
+    if (deg < 22.5 || deg >= 157.5) return SystemMouseCursors.resizeLeftRight;
+    if (deg < 67.5) return SystemMouseCursors.resizeUpLeftDownRight;
+    if (deg < 112.5) return SystemMouseCursors.resizeUpDown;
+    return SystemMouseCursors.resizeUpRightDownLeft;
+  }
+
+  String _readoutText() {
+    final a = c.transform;
+    final sx = math.sqrt(a.a * a.a + a.c * a.c);
+    final sy = math.sqrt(a.b * a.b + a.d * a.d);
+    var deg = math.atan2(a.c, a.a) * 180.0 / math.pi;
+    if (deg > 180) deg -= 360;
+    if (deg <= -180) deg += 360;
+    if (deg.abs() < 0.05) deg = 0;
+
+    final scaleLabel = (sx - sy).abs() < 0.01
+        ? '${(sx * 100).round()}%'
+        : '${(sx * 100).round()}% × ${(sy * 100).round()}%';
+
+    if (_activeMode == 'move' && _start != null) {
+      final b = c.transformBounds;
+      final d = _map(a, b.center) - _map(_start!, b.center);
+      final dx = d.dx.round();
+      final dy = d.dy.round();
+      return '${dx >= 0 ? '+$dx' : '$dx'}, ${dy >= 0 ? '+$dy' : '$dy'} px';
+    }
+    if (_activeMode == 'rotate') {
+      return '${deg.toStringAsFixed(1)}°';
+    }
+    if (_activeMode == 'pinch') {
+      return '${deg.toStringAsFixed(1)}°  •  $scaleLabel';
+    }
+    return deg.abs() > 0.1
+        ? '$scaleLabel  •  ${deg.toStringAsFixed(1)}°'
+        : scaleLabel;
+  }
+
+  Widget _buildHandle({
+    required Offset at,
+    required SystemMouseCursor cursor,
+    required Widget visual,
+    required void Function(Offset global) onDown,
+    required void Function(Offset global) onUpdate,
+  }) {
+    return Positioned(
+      left: at.dx - 22,
+      top: at.dy - 22,
+      width: 44,
+      height: 44,
+      child: MouseRegion(
+        cursor: cursor,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanDown: (d) => onDown(d.globalPosition),
+          onPanUpdate: (d) => onUpdate(d.globalPosition),
+          onPanEnd: (_) => _endDrag(),
+          onPanCancel: _endDrag,
+          child: Center(child: visual),
+        ),
+      ),
+    );
   }
 
   @override
@@ -1309,20 +1629,36 @@ class _TransformOverlayState extends State<_TransformOverlay> {
     final t = Px.of(context);
     final b = c.transformBounds;
     final a = c.transform;
-    Offset corner(double x, double y) {
-      final cx = a.a * x + a.b * y + a.tx;
-      final cy = a.c * x + a.d * y + a.ty;
-      return c.canvasToScreen(Offset(cx, cy));
-    }
+    Offset pt(double x, double y) => c.canvasToScreen(_map(a, Offset(x, y)));
 
     final corners = [
-      corner(b.left, b.top),
-      corner(b.right, b.top),
-      corner(b.right, b.bottom),
-      corner(b.left, b.bottom),
+      pt(b.left, b.top),
+      pt(b.right, b.top),
+      pt(b.right, b.bottom),
+      pt(b.left, b.bottom),
     ];
-    final topCenter = corner(b.center.dx, b.top);
-    final rotateAt = topCenter - const Offset(0, 44);
+    final cornerSpecs = [
+      (-1, -1, Offset(b.left, b.top)),
+      (1, -1, Offset(b.right, b.top)),
+      (1, 1, Offset(b.right, b.bottom)),
+      (-1, 1, Offset(b.left, b.bottom)),
+    ];
+    final edgeSpecs = [
+      (0, -1, pt(b.center.dx, b.top), corners[1] - corners[0]),
+      (1, 0, pt(b.right, b.center.dy), corners[2] - corners[1]),
+      (0, 1, pt(b.center.dx, b.bottom), corners[3] - corners[2]),
+      (-1, 0, pt(b.left, b.center.dy), corners[0] - corners[3]),
+    ];
+
+    final screenCenter = pt(b.center.dx, b.center.dy);
+    final topCenter = pt(b.center.dx, b.top);
+    final bottomCenter = pt(b.center.dx, b.bottom);
+    var topOut = topCenter - bottomCenter;
+    topOut = topOut.distance > 1e-4
+        ? topOut / topOut.distance
+        : const Offset(0, -1);
+    final rawRotateAt = topCenter + topOut * 44.0;
+
     final guideXTop = c.canvasToScreen(Offset(c.doc.width / 2, 0));
     final guideXBottom =
         c.canvasToScreen(Offset(c.doc.width / 2, c.doc.height.toDouble()));
@@ -1331,74 +1667,167 @@ class _TransformOverlayState extends State<_TransformOverlay> {
         c.canvasToScreen(Offset(c.doc.width.toDouble(), c.doc.height / 2));
 
     return Positioned.fill(
-      child: Stack(
-        children: [
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onPanDown: (d) => _down('move', d.globalPosition),
-              onPanUpdate: (d) => _update(d.globalPosition),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          const safeX = 28.0;
+          const safeTop = 28.0;
+          const safeBottom = 76.0;
+          final maxX = math.max(safeX, constraints.maxWidth - safeX);
+          final maxY = math.max(safeTop, constraints.maxHeight - safeBottom);
+          final rotateAt = Offset(
+            rawRotateAt.dx.clamp(safeX, maxX).toDouble(),
+            rawRotateAt.dy.clamp(safeTop, maxY).toDouble(),
+          );
+
+          final cornerVisual = Container(
+            width: 14,
+            height: 14,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: t.accent,
+              border: Border.all(color: t.pill, width: 2),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.28),
+                  blurRadius: 5,
+                  spreadRadius: 0.5,
+                ),
+              ],
             ),
-          ),
-          Positioned.fill(
-            child: IgnorePointer(
-              child: CustomPaint(
-                painter: _TransformGuidesPainter(
-                  corners: corners,
-                  topCenter: topCenter,
-                  rotateAt: rotateAt,
-                  accent: t.accent,
-                  snapX: c.snapGuideX,
-                  snapY: c.snapGuideY,
-                  guideXTop: guideXTop,
-                  guideXBottom: guideXBottom,
-                  guideYLeft: guideYLeft,
-                  guideYRight: guideYRight,
+          );
+
+          return Stack(
+            children: [
+              Positioned.fill(
+                child: MouseRegion(
+                  cursor: _activeMode == 'move'
+                      ? SystemMouseCursors.grabbing
+                      : SystemMouseCursors.grab,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onScaleStart: _onBodyScaleStart,
+                    onScaleUpdate: _onBodyScaleUpdate,
+                    onScaleEnd: (_) => _endDrag(),
+                  ),
                 ),
               ),
-            ),
-          ),
-          for (final p in corners)
-            Positioned(
-              left: p.dx - 12,
-              top: p.dy - 12,
-              child: GestureDetector(
-                onPanDown: (d) => _down('scale', d.globalPosition),
-                onPanUpdate: (d) => _update(d.globalPosition),
-                child: Container(
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _TransformGuidesPainter(
+                      corners: corners,
+                      topCenter: topCenter,
+                      rotateAt: rotateAt,
+                      accent: t.accent,
+                      snapX: c.snapGuideX,
+                      snapY: c.snapGuideY,
+                      guideXTop: guideXTop,
+                      guideXBottom: guideXBottom,
+                      guideYLeft: guideYLeft,
+                      guideYRight: guideYRight,
+                    ),
+                  ),
+                ),
+              ),
+              for (var i = 0; i < 4; i++)
+                _buildHandle(
+                  at: corners[i],
+                  cursor: _resizeCursor(corners[i] - screenCenter),
+                  visual: cornerVisual,
+                  onDown: (g) => _downHandle(
+                    'corner',
+                    g,
+                    signX: cornerSpecs[i].$1,
+                    signY: cornerSpecs[i].$2,
+                    handleSrc: cornerSpecs[i].$3,
+                  ),
+                  onUpdate: _updateHandle,
+                ),
+              for (final edge in edgeSpecs)
+                _buildHandle(
+                  at: edge.$3,
+                  cursor: _resizeCursor(edge.$3 - screenCenter),
+                  visual: Transform.rotate(
+                    angle: math.atan2(edge.$4.dy, edge.$4.dx),
+                    child: Container(
+                      width: 16,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: t.pill,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: t.accent, width: 1.8),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.25),
+                            blurRadius: 4,
+                            spreadRadius: 0.3,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  onDown: (g) => _downHandle(
+                    'edge',
+                    g,
+                    signX: edge.$1,
+                    signY: edge.$2,
+                  ),
+                  onUpdate: _updateHandle,
+                ),
+              _buildHandle(
+                at: rotateAt,
+                cursor: SystemMouseCursors.click,
+                visual: Container(
                   width: 24,
                   height: 24,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
+                    color: t.pill,
+                    border: Border.all(color: t.accent, width: 2),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.28),
+                        blurRadius: 5,
+                        spreadRadius: 0.5,
+                      ),
+                    ],
+                  ),
+                  child: Icon(
+                    Icons.rotate_right_rounded,
+                    size: 14,
                     color: t.accent,
-                    border: Border.all(color: t.pill, width: 2),
                   ),
                 ),
+                onDown: (g) => _downHandle('rotate', g),
+                onUpdate: _updateHandle,
               ),
-            ),
-          Positioned(
-            left: rotateAt.dx - 12,
-            top: rotateAt.dy - 12,
-            child: GestureDetector(
-              onPanDown: (d) => _down('rotate', d.globalPosition),
-              onPanUpdate: (d) => _update(d.globalPosition),
-              child: Container(
-                width: 24,
-                height: 24,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: t.pill,
-                  border: Border.all(color: t.accent, width: 2),
+              if (_activeMode != null)
+                Positioned(
+                  top: 12,
+                  left: 12,
+                  right: 12,
+                  child: IgnorePointer(
+                    child: Center(
+                      child: GlassPanel(
+                        radius: 999,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 6),
+                        child: Text(
+                          _readoutText(),
+                          style: Px.body(
+                            context,
+                            12,
+                            weight: FontWeight.w600,
+                            color: t.text,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
-                child: Icon(
-                  Icons.rotate_right_rounded,
-                  size: 14,
-                  color: t.accent,
-                ),
-              ),
-            ),
-          ),
-        ],
+            ],
+          );
+        },
       ),
     );
   }
@@ -1432,8 +1861,8 @@ class _TransformGuidesPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final boxPaint = Paint()
-      ..color = accent.withValues(alpha: 0.7)
-      ..strokeWidth = 1.4
+      ..color = accent.withValues(alpha: 0.78)
+      ..strokeWidth = 1.5
       ..style = PaintingStyle.stroke;
 
     if (corners.length == 4) {

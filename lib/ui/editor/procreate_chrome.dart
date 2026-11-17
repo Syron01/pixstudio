@@ -1,9 +1,11 @@
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 
 import '../../state/editor_controller.dart';
+import '../dialogs/crop_resize_dialog.dart';
 import '../l10n.dart';
 import '../theme.dart';
 
@@ -58,235 +60,296 @@ class ProcreateTopBar extends StatelessWidget {
 
     return SafeArea(
       bottom: false,
-      child: Padding(
-        padding: EdgeInsets.only(
-          top: math.max(0.0, 4.0 - pad.top),
-          left: 8,
-          right: 8,
-          bottom: 4,
-        ),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final w = constraints.maxWidth;
-            final isNarrow = w < 480;
-            final showGalleryLabel = w >= 540;
-            final btnSize = isNarrow ? 32.0 : 36.0;
-            const hitW = 44.0;
-            const hitH = 44.0;
-            final spacing = isNarrow ? 0.0 : 4.0;
-            final colorSize = isNarrow ? 30.0 : 32.0;
-            final minRowW = showGalleryLabel ? 556.0 : (isNarrow ? 496.0 : 528.0);
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth - 16;
+          final isNarrow = w < 520;
+          final isDesktop = w >= 960;
+          final showGalleryLabel = w >= 640;
+          final btnSize = isNarrow ? 34.0 : 36.0;
+          const hitW = 44.0;
+          const hitH = 44.0;
+          final spacing = isNarrow ? 4.0 : (w >= 680 ? 4.0 : 2.0);
+          final colorSize = isNarrow ? 30.0 : 32.0;
 
-            Widget buildColorDisc({double alpha = 1.0}) => Container(
-                  width: colorSize,
-                  height: colorSize,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: c.color.withValues(alpha: c.color.a * alpha),
-                    border: Border.all(
-                      color: colorOpen
-                          ? t.accent
-                          : Colors.white.withValues(alpha: 0.85 * alpha),
-                      width: colorOpen ? 2.5 : 1.5,
-                    ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.2 * alpha),
-                        blurRadius: 6,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
+          Widget buildColorDisc({double alpha = 1.0}) => Container(
+                width: colorSize,
+                height: colorSize,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: c.color.withValues(alpha: c.color.a * alpha),
+                  border: Border.all(
+                    color: colorOpen
+                        ? t.accent
+                        : Colors.white.withValues(alpha: 0.85 * alpha),
+                    width: colorOpen ? 2.5 : 1.5,
                   ),
-                );
-
-            final leftCluster = Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _ProcreatePillButton(
-                  icon: CupertinoIcons.chevron_back,
-                  label: showGalleryLabel ? tr(context, 'Gallery') : null,
-                  tooltip: tr(context, 'Gallery'),
-                  height: btnSize,
-                  hitHeight: hitH,
-                  onTap: onGallery,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.wrench_fill,
-                  tooltip: tr(context, 'Actions'),
-                  selected: actionsOpen,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onActions,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.wand_rays_inverse,
-                  tooltip: tr(context, 'Adjustments'),
-                  selected: adjustmentsOpen,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onAdjustments,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.lasso,
-                  tooltip: tr(context, 'Selection'),
-                  selected: c.tool == ToolType.select,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onSelection,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.arrow_up_left_arrow_down_right,
-                  tooltip: tr(context, 'Transform'),
-                  selected: c.tool == ToolType.transform || c.transforming,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onTransform,
-                ),
-              ],
-            );
-
-            final rightCluster = Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.paintbrush_fill,
-                  tooltip: tr(context, 'Brush'),
-                  selected: c.tool == ToolType.brush,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onBrush,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.hand_point_right_fill,
-                  tooltip: tr(context, 'Smudge'),
-                  selected: c.tool == ToolType.smudge,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onSmudge,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.bandage_fill,
-                  tooltip: tr(context, 'Eraser'),
-                  selected: c.tool == ToolType.eraser,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onEraser,
-                ),
-                SizedBox(width: spacing),
-                _ProcreateIconButton(
-                  icon: CupertinoIcons.square_stack_3d_up_fill,
-                  tooltip: tr(context, 'Layers'),
-                  selected: layersOpen,
-                  size: btnSize,
-                  hitWidth: hitW,
-                  hitHeight: hitH,
-                  onTap: onLayers,
-                ),
-                SizedBox(width: spacing),
-                // Procreate Color Disc (tap opens Color, drag triggers ColorDrop)
-                Tooltip(
-                  message: tr(context, 'Color'),
-                  child: Draggable<Color>(
-                    data: c.color,
-                    maxSimultaneousDrags: 1,
-                    feedback: IgnorePointer(
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: Container(
-                          width: 42,
-                          height: 42,
-                          decoration: BoxDecoration(
-                            shape: BoxShape.circle,
-                            color: c.color,
-                            border: Border.all(
-                              color: Colors.white,
-                              width: 3,
-                            ),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.3),
-                                blurRadius: 10,
-                                offset: const Offset(0, 3),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    childWhenDragging: SizedBox(
-                      width: hitW,
-                      height: hitH,
-                      child: Center(child: buildColorDisc(alpha: 0.4)),
-                    ),
-                    onDragEnd: (details) {
-                      onColorDrop?.call(
-                        c.color,
-                        details.offset + const Offset(21, 21),
-                      );
-                    },
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onColor,
-                      child: SizedBox(
-                        width: hitW,
-                        height: hitH,
-                        child: Center(child: buildColorDisc()),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            );
-
-            return FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.center,
-              child: SizedBox(
-                width: math.max(w, minRowW),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerLeft,
-                        child: leftCluster,
-                      ),
-                    ),
-                    SizedBox(width: spacing + 2),
-                    _ProcreateIconButton(
-                      icon: Icons.apps_rounded,
-                      tooltip: tr(context, 'QuickMenu'),
-                      selected: quickMenuOpen,
-                      size: btnSize,
-                      hitWidth: hitW,
-                      hitHeight: hitH,
-                      onTap: onQuickMenu ?? () {},
-                    ),
-                    SizedBox(width: spacing + 2),
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: rightCluster,
-                      ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.2 * alpha),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
                     ),
                   ],
                 ),
+              );
+
+          final galleryBtn = _ProcreatePillButton(
+            icon: CupertinoIcons.chevron_back,
+            label: showGalleryLabel ? tr(context, 'Gallery') : null,
+            tooltip: tr(context, 'Gallery'),
+            height: btnSize,
+            hitHeight: hitH,
+            onTap: onGallery,
+          );
+          final actionsBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.wrench_fill,
+            tooltip: tr(context, 'Actions'),
+            selected: actionsOpen,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onActions,
+          );
+          final adjustmentsBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.wand_rays_inverse,
+            tooltip: tr(context, 'Adjustments'),
+            selected: adjustmentsOpen,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onAdjustments,
+          );
+          final selectionBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.lasso,
+            tooltip: tr(context, 'Selection'),
+            selected: c.tool == ToolType.select,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onSelection,
+          );
+          final transformBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.arrow_up_left_arrow_down_right,
+            tooltip: tr(context, 'Transform'),
+            selected: c.tool == ToolType.transform || c.transforming,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onTransform,
+          );
+          final quickMenuBtn = _ProcreateIconButton(
+            icon: Icons.apps_rounded,
+            tooltip: tr(context, 'QuickMenu'),
+            selected: quickMenuOpen,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onQuickMenu ?? () {},
+          );
+          final brushBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.paintbrush_fill,
+            tooltip: tr(context, 'Brush'),
+            selected: c.tool == ToolType.brush,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onBrush,
+          );
+          final smudgeBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.hand_point_right_fill,
+            tooltip: tr(context, 'Smudge'),
+            selected: c.tool == ToolType.smudge,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onSmudge,
+          );
+          final eraserBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.bandage_fill,
+            tooltip: tr(context, 'Eraser'),
+            selected: c.tool == ToolType.eraser,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onEraser,
+          );
+          final layersBtn = _ProcreateIconButton(
+            icon: CupertinoIcons.square_stack_3d_up_fill,
+            tooltip: tr(context, 'Layers'),
+            selected: layersOpen,
+            size: btnSize,
+            hitWidth: hitW,
+            hitHeight: hitH,
+            onTap: onLayers,
+          );
+          final colorBtn = Tooltip(
+            message: tr(context, 'Color'),
+            child: Draggable<Color>(
+              data: c.color,
+              maxSimultaneousDrags: 1,
+              feedback: IgnorePointer(
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: c.color,
+                      border: Border.all(
+                        color: Colors.white,
+                        width: 3,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.3),
+                          blurRadius: 10,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ),
+              childWhenDragging: SizedBox(
+                width: hitW,
+                height: hitH,
+                child: Center(child: buildColorDisc(alpha: 0.4)),
+              ),
+              onDragEnd: (details) {
+                onColorDrop?.call(
+                  c.color,
+                  details.offset + const Offset(21, 21),
+                );
+              },
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: InkWell(
+                    onTap: onColor,
+                    customBorder: const CircleBorder(),
+                    hoverColor: t.accent.withValues(alpha: 0.14),
+                    splashColor: t.accent.withValues(alpha: 0.2),
+                    child: SizedBox(
+                      width: hitW,
+                      height: hitH,
+                      child: Center(child: buildColorDisc()),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          Widget rowWithGap(List<Widget> items, double gap) {
+            if (w < 266) {
+              return Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 2,
+                runSpacing: 2,
+                children: items,
+              );
+            }
+            return Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                for (var i = 0; i < items.length; i++) ...[
+                  if (i > 0) SizedBox(width: gap),
+                  items[i],
+                ],
+              ],
             );
-          },
-        ),
+          }
+
+          return Padding(
+            padding: EdgeInsets.only(
+              top: math.max(0.0, (isNarrow ? 2.0 : 4.0) - pad.top),
+              left: 8,
+              right: 8,
+              bottom: isNarrow ? 2.0 : 4.0,
+            ),
+            child: isNarrow
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      rowWithGap(
+                        [
+                          galleryBtn,
+                          actionsBtn,
+                          adjustmentsBtn,
+                          selectionBtn,
+                          transformBtn,
+                          quickMenuBtn,
+                        ],
+                        ((w - 6 * hitW - 2.0) / 5).clamp(0.0, 12.0),
+                      ),
+                      rowWithGap(
+                        [
+                          brushBtn,
+                          smudgeBtn,
+                          eraserBtn,
+                          layersBtn,
+                          colorBtn,
+                        ],
+                        ((w - 5 * hitW - 2.0) / 4).clamp(0.0, 14.0),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: rowWithGap(
+                            [
+                              galleryBtn,
+                              actionsBtn,
+                              adjustmentsBtn,
+                              selectionBtn,
+                              transformBtn,
+                            ],
+                            spacing,
+                          ),
+                        ),
+                      ),
+                      SizedBox(width: spacing + 2),
+                      if (isDesktop)
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            _DocZoomPill(
+                              docName: c.doc.name,
+                              zoom: c.zoom,
+                              onTap: c.fitView,
+                            ),
+                            const SizedBox(width: 6),
+                            quickMenuBtn,
+                          ],
+                        )
+                      else
+                        quickMenuBtn,
+                      SizedBox(width: spacing + 2),
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: rowWithGap(
+                            [
+                              brushBtn,
+                              smudgeBtn,
+                              eraserBtn,
+                              layersBtn,
+                              colorBtn,
+                            ],
+                            spacing,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+          );
+        },
       ),
     );
   }
@@ -380,38 +443,46 @@ class _ProcreateSidebarState extends State<ProcreateSidebar> {
               // Square Modify / Eyedropper Button (44x44 touch target)
               Tooltip(
                 message: tr(context, 'Eyedropper'),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onModify,
-                  child: SizedBox(
-                    width: 44,
-                    height: 44,
-                    child: Center(
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: widget.pickerActive ? t.accent : t.well,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: widget.pickerActive
-                                ? t.accent
-                                : t.panelBorder.withValues(alpha: 0.4),
-                            width: 1,
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        child: Container(
-                          width: 14,
-                          height: 14,
-                          decoration: BoxDecoration(
-                            border: Border.all(
-                              color: widget.pickerActive
-                                  ? t.onAccent
-                                  : t.text.withValues(alpha: 0.7),
-                              width: 2,
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      onTap: widget.onModify,
+                      borderRadius: BorderRadius.circular(10),
+                      hoverColor: t.accent.withValues(alpha: 0.12),
+                      splashColor: t.accent.withValues(alpha: 0.18),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Center(
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              color: widget.pickerActive ? t.accent : t.well,
+                              borderRadius: BorderRadius.circular(8),
+                              border: Border.all(
+                                color: widget.pickerActive
+                                    ? t.accent
+                                    : t.panelBorder.withValues(alpha: 0.4),
+                                width: 1,
+                              ),
                             ),
-                            borderRadius: BorderRadius.circular(3),
+                            alignment: Alignment.center,
+                            child: Container(
+                              width: 14,
+                              height: 14,
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: widget.pickerActive
+                                      ? t.onAccent
+                                      : t.text.withValues(alpha: 0.7),
+                                  width: 2,
+                                ),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
                           ),
                         ),
                       ),
@@ -441,23 +512,26 @@ class _ProcreateSidebarState extends State<ProcreateSidebar> {
 
         const SizedBox(height: 8),
 
-        // Rapid Undo & Redo buttons directly under sidebar
-        Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _ProcreateMiniRoundButton(
-              icon: CupertinoIcons.arrow_counterclockwise,
-              tooltip: '${tr(context, 'Undo')} (2-finger tap)',
-              enabled: c.undo.canUndo,
-              onTap: c.undoAction,
-            ),
-            _ProcreateMiniRoundButton(
-              icon: CupertinoIcons.arrow_clockwise,
-              tooltip: '${tr(context, 'Redo')} (3-finger tap)',
-              enabled: c.undo.canRedo,
-              onTap: c.redoAction,
-            ),
-          ],
+        // Rapid Undo & Redo buttons stacked vertically inside the 44px column
+        SizedBox(
+          width: 44,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _ProcreateMiniRoundButton(
+                icon: CupertinoIcons.arrow_counterclockwise,
+                tooltip: '${tr(context, 'Undo')} (2-finger tap)',
+                enabled: c.undo.canUndo,
+                onTap: c.undoAction,
+              ),
+              _ProcreateMiniRoundButton(
+                icon: CupertinoIcons.arrow_clockwise,
+                tooltip: '${tr(context, 'Redo')} (3-finger tap)',
+                enabled: c.undo.canRedo,
+                onTap: c.redoAction,
+              ),
+            ],
+          ),
         ),
       ],
     ),
@@ -504,73 +578,94 @@ class _VerticalSliderTrack extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onVerticalDragStart: (e) {
-            onDragStart();
-            _handlePan(e.localPosition);
-          },
-          onVerticalDragUpdate: (e) => _handlePan(e.localPosition),
-          onVerticalDragEnd: (_) => onDragEnd(),
-          onVerticalDragCancel: onDragEnd,
-          child: Container(
-            width: _trackW,
-            height: _trackH,
-            decoration: BoxDecoration(
-              color: t.well.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(17),
-              border: Border.all(
-                color: t.panelBorder.withValues(alpha: 0.3),
-                width: 0.5,
-              ),
-            ),
-            child: Stack(
-              children: [
-                // Filled portion from bottom up
-                Positioned(
-                  left: 2,
-                  right: 2,
-                  bottom: 2,
-                  top: handleTop + (_handleH / 2),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: t.accent.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(15),
-                    ),
+        MouseRegion(
+          cursor: isDragging
+              ? SystemMouseCursors.grabbing
+              : SystemMouseCursors.grab,
+          child: Listener(
+            behavior: HitTestBehavior.opaque,
+            onPointerSignal: (event) {
+              if (event is PointerScrollEvent) {
+                GestureBinding.instance.pointerSignalResolver.register(
+                  event,
+                  (resolved) {
+                    final scroll = resolved as PointerScrollEvent;
+                    final delta = -scroll.scrollDelta.dy / 2400.0;
+                    onChanged((value + delta).clamp(0.0, 1.0));
+                  },
+                );
+              }
+            },
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapDown: (e) => _handlePan(e.localPosition),
+              onVerticalDragStart: (e) {
+                onDragStart();
+                _handlePan(e.localPosition);
+              },
+              onVerticalDragUpdate: (e) => _handlePan(e.localPosition),
+              onVerticalDragEnd: (_) => onDragEnd(),
+              onVerticalDragCancel: onDragEnd,
+              child: Container(
+                width: _trackW,
+                height: _trackH,
+                decoration: BoxDecoration(
+                  color: t.well.withValues(alpha: 0.6),
+                  borderRadius: BorderRadius.circular(17),
+                  border: Border.all(
+                    color: t.panelBorder.withValues(alpha: 0.3),
+                    width: 0.5,
                   ),
                 ),
-                // Draggable handle pill
-                Positioned(
-                  top: handleTop,
-                  left: 3,
-                  right: 3,
-                  height: _handleH,
-                  child: Container(
-                    decoration: BoxDecoration(
-                      color: isDragging
-                          ? Colors.white
-                          : Colors.white.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(11),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.2),
-                          blurRadius: 4,
-                          offset: const Offset(0, 1),
+                child: Stack(
+                  children: [
+                    // Filled portion from bottom up
+                    Positioned(
+                      left: 2,
+                      right: 2,
+                      bottom: 2,
+                      top: handleTop + (_handleH / 2),
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: t.accent.withValues(alpha: 0.25),
+                          borderRadius: BorderRadius.circular(15),
                         ),
-                      ],
-                    ),
-                    alignment: Alignment.center,
-                    child: Container(
-                      width: 14,
-                      height: 3,
-                      decoration: BoxDecoration(
-                        color: Colors.black38,
-                        borderRadius: BorderRadius.circular(1.5),
                       ),
                     ),
-                  ),
+                    // Draggable handle pill
+                    Positioned(
+                      top: handleTop,
+                      left: 3,
+                      right: 3,
+                      height: _handleH,
+                      child: Container(
+                        decoration: BoxDecoration(
+                          color: isDragging
+                              ? Colors.white
+                              : Colors.white.withValues(alpha: 0.9),
+                          borderRadius: BorderRadius.circular(11),
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.2),
+                              blurRadius: 4,
+                              offset: const Offset(0, 1),
+                            ),
+                          ],
+                        ),
+                        alignment: Alignment.center,
+                        child: Container(
+                          width: 14,
+                          height: 3,
+                          decoration: BoxDecoration(
+                            color: Colors.black38,
+                            borderRadius: BorderRadius.circular(1.5),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -612,6 +707,96 @@ class _VerticalSliderTrack extends StatelessWidget {
   }
 }
 
+class _DocZoomPill extends StatelessWidget {
+  const _DocZoomPill({
+    required this.docName,
+    required this.zoom,
+    required this.onTap,
+  });
+
+  final String docName;
+  final double zoom;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    final zoomPct = '${(zoom * 100).round()}%';
+    return Tooltip(
+      message: tr(context, 'Fit'),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(22),
+            hoverColor: t.accent.withValues(alpha: 0.12),
+            splashColor: t.accent.withValues(alpha: 0.18),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 44, maxWidth: 220),
+              alignment: Alignment.center,
+              child: Container(
+                height: 36,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: t.chip.withValues(alpha: 0.92),
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: t.panelBorder.withValues(alpha: 0.5),
+                    width: 0.5,
+                  ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        docName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(context, 12.5, weight: FontWeight.w600),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Text(
+                        '·',
+                        style: Px.body(
+                          context,
+                          12.5,
+                          weight: FontWeight.w700,
+                          color: t.muted,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      zoomPct,
+                      style: Px.body(
+                        context,
+                        12,
+                        weight: FontWeight.w700,
+                        color: t.accent,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ProcreatePillButton extends StatelessWidget {
   const _ProcreatePillButton({
     required this.icon,
@@ -634,38 +819,46 @@ class _ProcreatePillButton extends StatelessWidget {
     final t = Px.of(context);
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          constraints: BoxConstraints(minWidth: hitHeight, minHeight: hitHeight),
-          alignment: Alignment.center,
-          child: Container(
-            height: height,
-            padding: EdgeInsets.symmetric(horizontal: label != null ? 10 : 8),
-            decoration: BoxDecoration(
-              color: t.chip,
-              borderRadius: BorderRadius.circular(height / 2),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.08),
-                  blurRadius: 6,
-                  offset: const Offset(0, 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(hitHeight / 2),
+            hoverColor: t.accent.withValues(alpha: 0.12),
+            splashColor: t.accent.withValues(alpha: 0.18),
+            child: Container(
+              constraints: BoxConstraints(minWidth: hitHeight, minHeight: hitHeight),
+              alignment: Alignment.center,
+              child: Container(
+                height: height,
+                padding: EdgeInsets.symmetric(horizontal: label != null ? 10 : 8),
+                decoration: BoxDecoration(
+                  color: t.chip,
+                  borderRadius: BorderRadius.circular(height / 2),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.08),
+                      blurRadius: 6,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
                 ),
-              ],
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: height * 0.45, color: t.text),
-                if (label != null) ...[
-                  const SizedBox(width: 4),
-                  Text(
-                    label!,
-                    style: Px.body(context, 13, weight: FontWeight.w600),
-                  ),
-                ],
-              ],
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: height * 0.45, color: t.text),
+                    if (label != null) ...[
+                      const SizedBox(width: 4),
+                      Text(
+                        label!,
+                        style: Px.body(context, 13, weight: FontWeight.w600),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
         ),
@@ -698,32 +891,40 @@ class _ProcreateIconButton extends StatelessWidget {
     final t = Px.of(context);
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: SizedBox(
-          width: hitWidth,
-          height: hitHeight,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 140),
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: selected ? t.accent : t.chip,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            customBorder: const CircleBorder(),
+            hoverColor: t.accent.withValues(alpha: 0.12),
+            splashColor: t.accent.withValues(alpha: 0.18),
+            child: SizedBox(
+              width: hitWidth,
+              height: hitHeight,
+              child: Center(
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: size,
+                  height: size,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selected ? t.accent : t.chip,
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.08),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Icon(
-                icon,
-                size: size * 0.5,
-                color: selected ? t.onAccent : t.text,
+                  child: Icon(
+                    icon,
+                    size: size * 0.5,
+                    color: selected ? t.onAccent : t.text,
+                  ),
+                ),
               ),
             ),
           ),
@@ -751,32 +952,40 @@ class _ProcreateMiniRoundButton extends StatelessWidget {
     final t = Px.of(context);
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: enabled ? onTap : null,
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: t.panel.withValues(alpha: 0.85),
-                border: Border.all(color: t.panelBorder, width: 0.5),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.1),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
+      child: MouseRegion(
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: enabled ? onTap : null,
+            customBorder: const CircleBorder(),
+            hoverColor: t.accent.withValues(alpha: 0.12),
+            splashColor: t.accent.withValues(alpha: 0.18),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Center(
+                child: Container(
+                  width: 34,
+                  height: 34,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: t.panel.withValues(alpha: 0.85),
+                    border: Border.all(color: t.panelBorder, width: 0.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(alpha: 0.1),
+                        blurRadius: 6,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
                   ),
-                ],
-              ),
-              child: Icon(
-                icon,
-                size: 15,
-                color: t.text.withValues(alpha: enabled ? 0.9 : 0.3),
+                  child: Icon(
+                    icon,
+                    size: 15,
+                    color: t.text.withValues(alpha: enabled ? 0.9 : 0.3),
+                  ),
+                ),
               ),
             ),
           ),
@@ -1055,8 +1264,10 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
               onTap: () {
                 if (c.copySelection()) {
                   c.toast(tr(context, 'Copied'));
+                  widget.onClose();
+                } else {
+                  c.toast(tr(context, 'No selection'));
                 }
-                widget.onClose();
               },
             ),
             const SizedBox(width: 6),
@@ -1064,8 +1275,12 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
               icon: Icons.content_cut_rounded,
               label: tr(context, 'Cut'),
               onTap: () {
-                c.cutSelection();
-                widget.onClose();
+                if (c.cutSelection()) {
+                  c.toast(tr(context, 'Cut'));
+                  widget.onClose();
+                } else if (!c.doc.activeLayer.locked) {
+                  c.toast(tr(context, 'No selection'));
+                }
               },
             ),
             const SizedBox(width: 6),
@@ -1158,6 +1373,22 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
           onTap: () {
             c.fitView();
             widget.onClose();
+          },
+        ),
+        _ActionTile(
+          icon: Icons.crop_rounded,
+          title: tr(context, 'Crop & Resize'),
+          onTap: () async {
+            final res = await showCropResizeDialog(context, c);
+            if (res != null) {
+              widget.onClose();
+              c.resizeCanvas(
+                res.width,
+                res.height,
+                resample: res.resample,
+                align: res.align,
+              );
+            }
           },
         ),
         _ActionTile(
@@ -1423,6 +1654,7 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
   }
 
   Widget _buildHelpTab() {
+    final t = Px.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -1453,6 +1685,59 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
           gesture: 'Tap Square Button',
           action: tr(context, 'Eyedropper Color Picker'),
         ),
+        const SizedBox(height: 10),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: BoxDecoration(
+            color: t.well.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: t.panelBorder.withValues(alpha: 0.6),
+              width: 0.5,
+            ),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(left: 8, top: 2, bottom: 6),
+                child: Text(
+                  tr(context, 'Keyboard & Mouse Shortcuts'),
+                  style: Px.body(context, 13, weight: FontWeight.w700),
+                ),
+              ),
+              _GestureInfoRow(
+                gesture: 'Space / Right-drag',
+                action: tr(context, 'Pan'),
+              ),
+              _GestureInfoRow(
+                gesture: 'Scroll wheel',
+                action: tr(context, 'Zoom'),
+              ),
+              _GestureInfoRow(
+                gesture: '[ / ]',
+                action: tr(context, 'Brush size'),
+              ),
+              _GestureInfoRow(
+                gesture: 'B / E / S / G / I / M / V / T',
+                action: tr(context, 'Tools'),
+              ),
+              _GestureInfoRow(
+                gesture: 'Ctrl+Z / Ctrl+Y',
+                action: '${tr(context, 'Undo')} / ${tr(context, 'Redo')}',
+              ),
+              _GestureInfoRow(
+                gesture: 'Arrow keys',
+                action: tr(context, 'Nudge Transform'),
+              ),
+              _GestureInfoRow(
+                gesture: 'Esc',
+                action: tr(context, 'Cancel'),
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -1476,7 +1761,7 @@ class _ProcreateActionsSheetState extends State<ProcreateActionsSheet> {
         ),
         actions: [
           CupertinoDialogAction(
-            child: const Text('OK'),
+            child: Text(tr(context, 'OK')),
             onPressed: () => Navigator.pop(ctx),
           ),
         ],

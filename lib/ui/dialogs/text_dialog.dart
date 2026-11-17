@@ -45,6 +45,7 @@ class _TextDialogState extends State<_TextDialog> {
   }
 
   void _place() {
+    if (_text.text.trim().isEmpty) return;
     widget.c.commitText(
       _text.text,
       _size,
@@ -57,6 +58,51 @@ class _TextDialogState extends State<_TextDialog> {
     Navigator.of(context).pop();
   }
 
+  Widget _actionPill(
+    BuildContext context,
+    PxTokens t, {
+    required String label,
+    IconData? icon,
+    bool filled = true,
+    VoidCallback? onTap,
+  }) {
+    final enabled = onTap != null;
+    final Color fill = filled
+        ? (enabled ? t.pill : t.pill.withValues(alpha: 0.35))
+        : t.well;
+    final Color fg = filled
+        ? (enabled ? t.pillText : t.pillText.withValues(alpha: 0.55))
+        : t.text;
+    return Material(
+      color: fill,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Icon(icon, size: 16, color: fg),
+                  const SizedBox(width: 8),
+                ],
+                Text(
+                  label,
+                  style: Px.body(context, 13,
+                      weight: FontWeight.w600, color: fg),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
@@ -66,8 +112,28 @@ class _TextDialogState extends State<_TextDialog> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(tr(context, 'Text'),
-              style: Px.display(context, 18, weight: FontWeight.w500)),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  tr(context, 'Text'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.display(context, 18, weight: FontWeight.w500),
+                ),
+              ),
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  tooltip: tr(context, 'Close'),
+                  icon: Icon(Icons.close, size: 20, color: t.text),
+                  onPressed: () => Navigator.of(context).pop(),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 10),
           TextField(
             controller: _text,
@@ -232,12 +298,17 @@ class _TextDialogState extends State<_TextDialog> {
           const SizedBox(height: 6),
           Row(
             children: [
-              Text(
-                tr(context, 'Sticky note'),
-                style: Px.body(context, 13),
+              Flexible(
+                child: Text(
+                  tr(context, 'Sticky note'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.body(context, 13),
+                ),
               ),
               const SizedBox(width: 10),
               Expanded(
+                flex: 2,
                 child: Align(
                   alignment: Alignment.centerRight,
                   child: SingleChildScrollView(
@@ -246,7 +317,7 @@ class _TextDialogState extends State<_TextDialog> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         for (var i = 0; i < _stickyOptions.length; i++) ...[
-                          if (i > 0) const SizedBox(width: 6),
+                          if (i > 0) const SizedBox(width: 2),
                           _StickyTintPill(
                             label: tr(context, _stickyOptions[i].$1),
                             color: _stickyOptions[i].$2,
@@ -263,29 +334,37 @@ class _TextDialogState extends State<_TextDialog> {
             ],
           ),
           const SizedBox(height: 10),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.end,
-            children: [
-              Tooltip(
-                message: tr(context, 'Cancel'),
-                child: PxPill(
-                  label: tr(context, 'Cancel'),
-                  small: true,
-                  filled: false,
-                  onTap: () => Navigator.of(context).pop(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Tooltip(
-                message: tr(context, 'Place text'),
-                child: PxPill(
-                  label: tr(context, 'Place text'),
-                  icon: Icons.check,
-                  small: true,
-                  onTap: _place,
-                ),
-              ),
-            ],
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _text,
+            builder: (context, value, _) {
+              final canPlace = value.text.trim().isNotEmpty;
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  Tooltip(
+                    message: tr(context, 'Cancel'),
+                    child: _actionPill(
+                      context,
+                      t,
+                      label: tr(context, 'Cancel'),
+                      filled: false,
+                      onTap: () => Navigator.of(context).pop(),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: tr(context, 'Place text'),
+                    child: _actionPill(
+                      context,
+                      t,
+                      label: tr(context, 'Place text'),
+                      icon: Icons.check,
+                      onTap: canPlace ? _place : null,
+                    ),
+                  ),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -319,40 +398,46 @@ class _StickyTintPill extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           borderRadius: BorderRadius.circular(999),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 140),
-            curve: Curves.easeOut,
-            height: 28,
-            width: isNone ? null : 28,
-            padding:
-                isNone ? const EdgeInsets.symmetric(horizontal: 10) : null,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: color ?? t.well,
-              borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: selected
-                    ? t.accent
-                    : isNone
-                        ? Colors.transparent
-                        : const Color(0x24000000),
-                width: selected ? 2 : 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            child: Center(
+              widthFactor: 1,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: Curves.easeOut,
+                height: 28,
+                width: isNone ? null : 28,
+                padding:
+                    isNone ? const EdgeInsets.symmetric(horizontal: 10) : null,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: color ?? t.well,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: selected
+                        ? t.accent
+                        : isNone
+                            ? Colors.transparent
+                            : const Color(0x24000000),
+                    width: selected ? 2 : 1,
+                  ),
+                ),
+                child: isNone
+                    ? Text(
+                        label,
+                        style: Px.body(
+                          context,
+                          11,
+                          weight: FontWeight.w600,
+                          color: selected ? t.text : t.muted,
+                        ),
+                      )
+                    : selected
+                        ? const Icon(Icons.check,
+                            size: 14, color: Color(0xFF1C1B18))
+                        : null,
               ),
             ),
-            child: isNone
-                ? Text(
-                    label,
-                    style: Px.body(
-                      context,
-                      11,
-                      weight: FontWeight.w600,
-                      color: selected ? t.text : t.muted,
-                    ),
-                  )
-                : selected
-                    ? const Icon(Icons.check,
-                        size: 14, color: Color(0xFF1C1B18))
-                    : null,
           ),
         ),
       ),

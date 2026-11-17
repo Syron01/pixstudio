@@ -23,6 +23,26 @@ List<ToolSpec> toolSpecs(BuildContext context) => [
   (ToolType.hand, Icons.pan_tool_rounded, tr(context, 'Hand')),
 ];
 
+/// Keyboard shortcut label for each drawing tool, matching EditorScreen bindings.
+String? toolShortcut(ToolType tool) => switch (tool) {
+  ToolType.brush => 'B',
+  ToolType.smudge => 'S',
+  ToolType.eraser => 'E',
+  ToolType.fill => 'G',
+  ToolType.picker => 'I',
+  ToolType.select => 'M',
+  ToolType.transform => 'Ctrl+T',
+  ToolType.move => 'V',
+  ToolType.shape => 'R',
+  ToolType.text => 'T',
+  ToolType.hand => 'H',
+};
+
+String _toolTooltip(ToolType tool, String label) {
+  final key = toolShortcut(tool);
+  return key == null ? label : '$label ($key)';
+}
+
 /// Desktop vertical tool rail on the left edge.
 class ToolRail extends StatelessWidget {
   const ToolRail({
@@ -40,59 +60,81 @@ class ToolRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = Px.of(context);
     const size = 46.0;
-    return GlassPanel(
-      radius: 999,
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 10),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final (tool, icon, label) in toolSpecs(context)) ...[
-            GlassCircle(
-              icon: icon,
-              tooltip: label,
-              size: size,
-              iconSize: 20,
-              selected: c.tool == tool,
-              onTap: () => c.setTool(tool),
-            ),
-            const SizedBox(height: 6),
-          ],
-          Container(width: size * 0.6, height: 1, color: t.panelBorder),
-          const SizedBox(height: 6),
-          GestureDetector(
-            onTap: onBrush,
-            child: Tooltip(
-              message: tr(context, 'Brushes'),
-              child: Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: t.panel,
-                  border: Border.all(color: t.panelBorder),
-                ),
-                child: Icon(Icons.gesture_rounded, size: 20, color: t.text),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final screenMax =
+            (MediaQuery.sizeOf(context).height - 32).clamp(120.0, double.infinity);
+        final maxH =
+            constraints.hasBoundedHeight ? constraints.maxHeight : screenMax;
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: GlassPanel(
+            radius: 999,
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 10),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final (tool, icon, label) in toolSpecs(context)) ...[
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GlassCircle(
+                        icon: icon,
+                        tooltip: _toolTooltip(tool, label),
+                        size: size,
+                        iconSize: 20,
+                        selected: c.tool == tool,
+                        onTap: () => c.setTool(tool),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  Container(width: size * 0.6, height: 1, color: t.panelBorder),
+                  const SizedBox(height: 6),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: onBrush,
+                      child: Tooltip(
+                        message: tr(context, 'Brushes'),
+                        child: Container(
+                          width: size,
+                          height: size,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: t.panel,
+                            border: Border.all(color: t.panelBorder),
+                          ),
+                          child: Icon(Icons.gesture_rounded, size: 20, color: t.text),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: onColor,
+                      child: Tooltip(
+                        message: tr(context, 'Color'),
+                        child: Container(
+                          width: size,
+                          height: size,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: c.color,
+                            border: Border.all(color: t.panelBorder, width: 2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
-          const SizedBox(height: 6),
-          GestureDetector(
-            onTap: onColor,
-            child: Tooltip(
-              message: tr(context, 'Color'),
-              child: Container(
-                width: size,
-                height: size,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: c.color,
-                  border: Border.all(color: t.panelBorder, width: 2),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -110,7 +152,35 @@ class ToolPicker extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(tr(context, 'Tools'), style: Px.display(context, 20)),
+        Row(
+          children: [
+            Expanded(
+              child: Text(tr(context, 'Tools'), style: Px.display(context, 20)),
+            ),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: Tooltip(
+                message: tr(context, 'Close'),
+                child: Semantics(
+                  button: true,
+                  label: tr(context, 'Close'),
+                  child: Material(
+                    type: MaterialType.transparency,
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: () => Navigator.pop(context),
+                      child: SizedBox(
+                        width: 44,
+                        height: 44,
+                        child: Icon(Icons.close_rounded, size: 20, color: t.text),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
         const SizedBox(height: 12),
         GridView.count(
           shrinkWrap: true,
@@ -121,37 +191,47 @@ class ToolPicker extends StatelessWidget {
           childAspectRatio: 0.95,
           children: [
             for (final (tool, icon, label) in toolSpecs(context))
-              GestureDetector(
-                onTap: () {
-                  c.setTool(tool);
-                  Navigator.pop(context);
-                },
-                child: Container(
-                  decoration: BoxDecoration(
-                    color: c.tool == tool ? t.accent : t.panel,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: c.tool == tool ? t.accent : t.panelBorder,
-                    ),
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        icon,
-                        size: 22,
-                        color: c.tool == tool ? t.pill : t.text,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        label,
-                        style: Px.body(
-                          context,
-                          11,
-                          color: c.tool == tool ? t.pill : t.text,
+              Tooltip(
+                message: _toolTooltip(tool, label),
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    onTap: () {
+                      c.setTool(tool);
+                      Navigator.pop(context);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(
+                        color: c.tool == tool ? t.accent : t.panel,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: c.tool == tool ? t.accent : t.panelBorder,
                         ),
                       ),
-                    ],
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(
+                            icon,
+                            size: 22,
+                            color: c.tool == tool ? t.pill : t.text,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: Px.body(
+                              context,
+                              11,
+                              color: c.tool == tool ? t.pill : t.text,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -196,17 +276,20 @@ class PhoneToolbar extends StatelessWidget {
             onTap: onTool,
             filled: true,
           ),
-          GestureDetector(
-            onTap: onColor,
-            child: Tooltip(
-              message: tr(context, 'Color'),
-              child: Container(
-                width: 40,
-                height: 40,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: c.color,
-                  border: Border.all(color: t.panelBorder, width: 2),
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: onColor,
+              child: Tooltip(
+                message: tr(context, 'Color'),
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: c.color,
+                    border: Border.all(color: t.panelBorder, width: 2),
+                  ),
                 ),
               ),
             ),
@@ -246,19 +329,22 @@ class _FlatButton extends StatelessWidget {
     final t = Px.of(context);
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onTap,
-        behavior: HitTestBehavior.opaque,
-        child: Container(
-          width: 42,
-          height: 42,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: filled ? t.accent : t.panel,
-            border: Border.all(color: filled ? t.accent : t.panelBorder),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            width: 44,
+            height: 44,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: filled ? t.accent : t.panel,
+              border: Border.all(color: filled ? t.accent : t.panelBorder),
+            ),
+            child: Icon(icon, size: 20, color: filled ? t.pill : t.text),
           ),
-          child: Icon(icon, size: 20, color: filled ? t.pill : t.text),
         ),
       ),
     );

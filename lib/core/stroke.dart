@@ -35,6 +35,84 @@ class Stabilizer {
   void reset() => _window.clear();
 }
 
+/// Pulled-string "Lazy Rope" stabilizer (Procreate StreamLine / Lazy Nezumi feel).
+/// The brush cursor lags behind the pointer on a virtual taut string of length
+/// [radiusPx]; movement inside the slack circle suppresses micro-jitter while
+/// movement beyond pulls the brush smoothly toward the perimeter.
+class RopeStabilizer {
+  RopeStabilizer(this.level);
+  final int level;
+  StrokePoint? _anchor;
+  StrokePoint? _cursor;
+
+  double get radiusPx => level <= 0 ? 0.0 : (3.0 + level * 4.5);
+
+  /// Current raw pointer tip (start of the taut tether).
+  StrokePoint? get cursor => _cursor;
+
+  /// Current stabilized brush position (end of the taut tether).
+  StrokePoint? get anchor => _anchor;
+
+  StrokePoint feed(StrokePoint p) {
+    _cursor = p;
+    if (level <= 0) {
+      _anchor = p;
+      return p;
+    }
+    final a = _anchor;
+    if (a == null) {
+      _anchor = p;
+      return p;
+    }
+    final dx = p.x - a.x;
+    final dy = p.y - a.y;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    final r = radiusPx;
+    if (dist <= r || dist < 1e-6) {
+      // Smoothly blend pressure even while string is slack.
+      final next = StrokePoint(a.x, a.y, a.pressure + (p.pressure - a.pressure) * 0.35);
+      _anchor = next;
+      return next;
+    }
+    final pull = (dist - r) / dist;
+    final next = StrokePoint(
+      a.x + dx * pull,
+      a.y + dy * pull,
+      a.pressure + (p.pressure - a.pressure) * 0.55,
+    );
+    _anchor = next;
+    return next;
+  }
+
+  /// Releases the remaining taut slack cleanly at stroke end so the line finishes
+  /// smoothly toward the pen lift point without snapping jarringly.
+  List<StrokePoint> finish(StrokePoint end) {
+    final a = _anchor;
+    if (level <= 0 || a == null) return const [];
+    final dx = end.x - a.x;
+    final dy = end.y - a.y;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1.5) return const [];
+    const steps = 4;
+    final out = <StrokePoint>[];
+    for (var i = 1; i <= steps; i++) {
+      final t = i / steps;
+      out.add(StrokePoint(
+        a.x + dx * t * 0.85,
+        a.y + dy * t * 0.85,
+        a.pressure + (end.pressure - a.pressure) * t,
+      ));
+    }
+    _anchor = out.last;
+    return out;
+  }
+
+  void reset() {
+    _anchor = null;
+    _cursor = null;
+  }
+}
+
 /// Resample a polyline so dabs land every [spacing] pixels, interpolating
 /// pressure. Returns points including the first.
 List<StrokePoint> resample(List<StrokePoint> pts, double spacing) {
@@ -73,28 +151,72 @@ double pressureCurve(double p, double gamma) {
   return math.pow(c, gamma).toDouble();
 }
 
-/// Post-correction: centred triangular smoothing over the whole path.
+/// Post-correction: centred multi-pass triangular smoothing over the whole path.
 /// Unlike [Stabilizer] it looks ahead as well as behind, so it adds no lag.
-/// The first and last points are kept exactly so the stroke still starts and
-/// ends where the pen did.
+/// Higher levels run multiple tighter passes to suppress jitter without
+/// collapsing arches, while strongly preserving sharp corners (< 65 deg turn)
+/// and keeping endpoints and clamped pressures `0.0..1.0` intact.
 List<StrokePoint> smoothPathCentered(List<StrokePoint> pts, int level) {
   if (level <= 0 || pts.length < 3) return List.of(pts);
   final n = pts.length;
-  final r = level;
-  final out = <StrokePoint>[];
-  for (var i = 0; i < n; i++) {
-    var wx = 0.0, wy = 0.0, wp = 0.0, ws = 0.0;
-    for (var k = -r; k <= r; k++) {
-      final j = (i + k).clamp(0, n - 1);
-      final w = (r + 1 - k.abs()).toDouble();
-      wx += pts[j].x * w;
-      wy += pts[j].y * w;
-      wp += pts[j].pressure * w;
-      ws += w;
+  final passes = level <= 2 ? 1 : math.min(4, (level / 2).ceil());
+  final r = level <= 2 ? level : math.min(4, math.max(2, (level / passes).ceil()));
+  // Keep cumulative corner retention consistent across multi-pass runs.
+  final cornerKeep = 1.0 - 0.20 / passes;
+
+  final first = pts.first.pressure >= 0.0 && pts.first.pressure <= 1.0
+      ? pts.first
+      : StrokePoint(
+          pts.first.x,
+          pts.first.y,
+          pts.first.pressure.clamp(0.0, 1.0).toDouble(),
+        );
+  final last = pts.last.pressure >= 0.0 && pts.last.pressure <= 1.0
+      ? pts.last
+      : StrokePoint(
+          pts.last.x,
+          pts.last.y,
+          pts.last.pressure.clamp(0.0, 1.0).toDouble(),
+        );
+
+  var cur = List<StrokePoint>.of(pts);
+  cur[0] = first;
+  cur[n - 1] = last;
+
+  for (var pass = 0; pass < passes; pass++) {
+    final next = List<StrokePoint>.filled(n, first);
+    next[0] = first;
+    next[n - 1] = last;
+    for (var i = 1; i < n - 1; i++) {
+      var wx = 0.0, wy = 0.0, wp = 0.0, ws = 0.0;
+      for (var k = -r; k <= r; k++) {
+        final j = (i + k).clamp(0, n - 1);
+        final w = (r + 1 - k.abs()).toDouble();
+        wx += cur[j].x * w;
+        wy += cur[j].y * w;
+        wp += cur[j].pressure * w;
+        ws += w;
+      }
+      var nx = wx / ws;
+      var ny = wy / ws;
+      final np = (wp / ws).clamp(0.0, 1.0).toDouble();
+
+      final ax = cur[i].x - cur[i - 1].x;
+      final ay = cur[i].y - cur[i - 1].y;
+      final bx = cur[i + 1].x - cur[i].x;
+      final by = cur[i + 1].y - cur[i].y;
+      final lenA = math.sqrt(ax * ax + ay * ay);
+      final lenB = math.sqrt(bx * bx + by * by);
+      if (lenA > 1e-6 && lenB > 1e-6) {
+        final dot = (ax * bx + ay * by) / (lenA * lenB);
+        if (dot < 0.42) {
+          nx = cur[i].x * cornerKeep + nx * (1.0 - cornerKeep);
+          ny = cur[i].y * cornerKeep + ny * (1.0 - cornerKeep);
+        }
+      }
+      next[i] = StrokePoint(nx, ny, np);
     }
-    out.add(StrokePoint(wx / ws, wy / ws, wp / ws));
+    cur = next;
   }
-  out[0] = pts.first;
-  out[n - 1] = pts.last;
-  return out;
+  return cur;
 }

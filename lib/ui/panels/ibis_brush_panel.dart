@@ -353,7 +353,7 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
     final b = c.brush;
     final compact = MediaQuery.sizeOf(context).height < 650;
     return Container(
-      height: compact ? 62 : 92,
+      height: compact ? 50 : 92,
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(10),
@@ -370,9 +370,14 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
           ),
           Positioned(
             left: 12,
+            right: 12,
             bottom: compact ? 4 : 6,
-            child: Text(tr(context, b.name),
-                style: Px.body(context, compact ? 14 : 17, color: t.text)),
+            child: Text(
+              tr(context, b.name),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: Px.body(context, compact ? 14 : 17, color: t.text),
+            ),
           ),
         ],
       ),
@@ -393,22 +398,25 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
         const SizedBox(width: 10),
         Tooltip(
           message: tr(context, 'Search brushes'),
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => setState(() {
-              _searching = !_searching;
-              if (!_searching) {
-                _query = '';
-                _search.clear();
-              }
-            }),
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                  shape: BoxShape.circle, color: t.pill),
-              child: Icon(_searching ? Icons.close : Icons.search,
-                  color: t.pillText, size: 22),
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => setState(() {
+                _searching = !_searching;
+                if (!_searching) {
+                  _query = '';
+                  _search.clear();
+                }
+              }),
+              child: Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                    shape: BoxShape.circle, color: t.pill),
+                child: Icon(_searching ? Icons.close : Icons.search,
+                    color: t.pillText, size: 22),
+              ),
             ),
           ),
         ),
@@ -421,10 +429,11 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
       for (final id in _recentBrushIds) brushById(id),
     ];
     if (recent.isEmpty) return const SizedBox.shrink();
+    final compact = MediaQuery.sizeOf(context).height < 650;
     return Padding(
-      padding: const EdgeInsets.only(top: 8),
+      padding: EdgeInsets.only(top: compact ? 4 : 8),
       child: SizedBox(
-        height: 40,
+        height: compact ? 38 : 44,
         child: ListView.separated(
           scrollDirection: Axis.horizontal,
           physics: const BouncingScrollPhysics(),
@@ -452,34 +461,37 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
             }
             final b = recent[i - 1];
             final sel = c.brush.id == b.id;
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => selectBrushPreset(c, b)),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 40),
-                padding: const EdgeInsets.symmetric(horizontal: 12),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: sel ? t.accent : t.well,
-                  borderRadius: BorderRadius.circular(999),
-                  border: sel ? null : Border.all(color: t.panelBorder),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(categoryIcon(b.category),
-                        size: 15, color: sel ? t.onAccent : t.muted),
-                    const SizedBox(width: 6),
-                    Text(
-                      tr(context, b.name),
-                      style: Px.body(
-                        context,
-                        12,
-                        weight: sel ? FontWeight.w700 : FontWeight.w500,
-                        color: sel ? t.onAccent : t.text,
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => selectBrushPreset(c, b)),
+                child: Container(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: sel ? t.accent : t.well,
+                    borderRadius: BorderRadius.circular(999),
+                    border: sel ? null : Border.all(color: t.panelBorder),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(categoryIcon(b.category),
+                          size: 15, color: sel ? t.onAccent : t.muted),
+                      const SizedBox(width: 6),
+                      Text(
+                        tr(context, b.name),
+                        style: Px.body(
+                          context,
+                          12,
+                          weight: sel ? FontWeight.w700 : FontWeight.w500,
+                          color: sel ? t.onAccent : t.text,
+                        ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             );
@@ -505,6 +517,23 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
           fillColor: t.well,
           hintText: tr(context, 'Search brushes'),
           hintStyle: Px.body(context, 15, color: t.muted),
+          suffixIcon: _query.isEmpty
+              ? null
+              : SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    tooltip: tr(context, 'Clear'),
+                    icon: Icon(Icons.close, size: 18, color: t.muted),
+                    onPressed: () => setState(() {
+                      _search.clear();
+                      _query = '';
+                    }),
+                  ),
+                ),
+          suffixIconConstraints:
+              const BoxConstraints(minWidth: 44, minHeight: 44),
           contentPadding:
               const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           border: OutlineInputBorder(
@@ -530,28 +559,35 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
     );
     final icon = Icon(cat == null ? Icons.bar_chart_rounded : categoryIcon(cat),
         color: color, size: compact ? 20 : 28);
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: () => setState(() => _cat = cat),
-      child: compact
-          ? Container(
-              constraints: const BoxConstraints(minHeight: 40, minWidth: 40),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: sel ? t.panel : Colors.transparent,
-                borderRadius: BorderRadius.circular(999),
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _cat = cat),
+        child: compact
+            ? Container(
+                constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: sel ? t.panel : Colors.transparent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [icon, const SizedBox(width: 6), label],
+                ),
+              )
+            : ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 44),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Column(
+                    children: [icon, const SizedBox(height: 4), label],
+                  ),
+                ),
               ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [icon, const SizedBox(width: 6), label],
-              ),
-            )
-          : Padding(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              child: Column(
-                children: [icon, const SizedBox(height: 4), label],
-              ),
-            ),
+      ),
     );
   }
 
@@ -579,7 +615,7 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
       child: ListView(
         scrollDirection: Axis.horizontal,
         physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
         children: [
           _catItem(null, compact: true),
           for (final cat in BrushCategory.values) _catItem(cat, compact: true),
@@ -599,20 +635,26 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
         {bool on = false}) {
       return Tooltip(
         message: tip,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: on ? t.pill : t.well,
-              boxShadow: const [
-                BoxShadow(color: Color(0x22000000), blurRadius: 3, offset: Offset(0, 1)),
-              ],
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: on ? t.pill : t.well,
+                boxShadow: const [
+                  BoxShadow(
+                      color: Color(0x22000000),
+                      blurRadius: 3,
+                      offset: Offset(0, 1)),
+                ],
+              ),
+              child: Icon(icon, size: 22, color: on ? t.pillText : t.text),
             ),
-            child: Icon(icon, size: 22, color: on ? t.pillText : t.text),
           ),
         ),
       );
@@ -629,26 +671,29 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
             child: Row(
               children: [
                 Expanded(
-                  child: Stack(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Positioned(
-                        left: 0,
-                        right: 0,
-                        top: 6,
-                        height: 34,
-                        child: _img(b, math.min(size, 16).toDouble(),
-                            1, 220, 34, t.text),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SizedBox(
+                              height: 34,
+                              child: _img(b, math.min(size, 16).toDouble(), 1,
+                                  220, 34, t.text),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            fmtSize(size),
+                            style: Px.body(context, 14, color: t.muted),
+                          ),
+                        ],
                       ),
-                      Positioned(
-                        right: 2,
-                        top: 2,
-                        child: Text(fmtSize(size),
-                            style: Px.body(context, 15, color: t.muted)),
-                      ),
-                      Positioned(
-                        left: 2,
-                        bottom: 5,
-                        right: 0,
+                      const SizedBox(height: 2),
+                      Padding(
+                        padding: const EdgeInsets.only(left: 2),
                         child: Text(
                           tr(context, preset.name),
                           maxLines: 1,
@@ -797,34 +842,123 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
           child: child,
         );
 
+    Widget stabilizerModes() {
+      const modes = [
+        (StabilizerMode.realtime, 'Real-time'),
+        (StabilizerMode.postCorrection, 'Post-correction'),
+        (StabilizerMode.rope, 'Lazy Rope'),
+      ];
+      Widget modeBtn(StabilizerMode mode, String label) {
+        final sel = c.stabilizerMode == mode;
+        return Material(
+          color: sel ? t.panel : Colors.transparent,
+          borderRadius: BorderRadius.circular(9),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () {
+              c.stabilizerMode = mode;
+              c.notify();
+            },
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Center(
+                  child: Text(
+                    tr(context, label),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Px.body(
+                      context,
+                      12,
+                      weight: sel ? FontWeight.w600 : FontWeight.w400,
+                      color: sel ? t.text : t.muted,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Container(
+          padding: const EdgeInsets.all(3),
+          decoration: BoxDecoration(
+            color: t.well,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: LayoutBuilder(builder: (context, box) {
+            if (box.maxWidth >= 260) {
+              return Row(
+                children: [
+                  for (final (mode, label) in modes)
+                    Expanded(child: modeBtn(mode, label)),
+                ],
+              );
+            }
+            return SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (final (mode, label) in modes) modeBtn(mode, label),
+                ],
+              ),
+            );
+          }),
+        ),
+      );
+    }
+
     String pct(double v) => '${(v * 100).round()}%';
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Row(
           children: [
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () => setState(() => _details = null),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 40, minWidth: 64),
-                child: Row(children: [
-                  Icon(Icons.chevron_left, color: t.link, size: 28),
-                  Text(tr(context, 'Back'),
-                      style: Px.body(context, 16, color: t.link)),
-                ]),
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => setState(() => _details = null),
+                child: ConstrainedBox(
+                  constraints:
+                      const BoxConstraints(minHeight: 44, minWidth: 64),
+                  child: Row(children: [
+                    Icon(Icons.chevron_left, color: t.link, size: 28),
+                    Text(tr(context, 'Back'),
+                        style: Px.body(context, 16, color: t.link)),
+                  ]),
+                ),
               ),
             ),
             const Spacer(),
             if (_tuned.containsKey(b.id))
-              ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 40),
-                child: PxBlackButton(
-                  label: tr(context, 'Reset'),
+              Material(
+                color: t.pill,
+                borderRadius: BorderRadius.circular(999),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
                   onTap: () => setState(() {
                     _tuned.remove(b.id);
                     c.setBrush(brushById(b.id));
                   }),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 18),
+                      child: Center(
+                        widthFactor: 1,
+                        child: Text(
+                          tr(context, 'Reset'),
+                          style: Px.body(context, 14, color: t.pillText),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
           ],
@@ -835,6 +969,31 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
             physics: const BouncingScrollPhysics(),
             padding: EdgeInsets.zero,
             children: [
+              slider(PxSlider(
+                label: tr(context, 'Stabilizer'),
+                value: c.stabilizer.toDouble().clamp(0, 10),
+                min: 0,
+                max: 10,
+                step: 1,
+                format: (v) => v.round().toString(),
+                onChanged: (v) {
+                  c.stabilizer = v.round();
+                  c.notify();
+                },
+              )),
+              stabilizerModes(),
+              slider(PxSlider(
+                label: tr(context, 'Pressure sensitivity'),
+                value: c.pressureGamma.clamp(0.3, 2.5).toDouble(),
+                min: 0.3,
+                max: 2.5,
+                step: 0.05,
+                format: (v) => v.toStringAsFixed(2),
+                onChanged: (v) {
+                  c.pressureGamma = v;
+                  c.notify();
+                },
+              )),
               slider(PxSlider(
                 label: tr(context, 'Spacing'),
                 value: b.spacing.clamp(0.02, 1).toDouble(),
@@ -932,22 +1091,29 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
             icon: Icon(Icons.more_vert, color: t.text),
             onPressed: () => setState(() => _details = _details == null ? c.brush : null),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              _hero(t),
-              const SizedBox(height: 10),
-              if (_details != null)
-                Expanded(child: _detailsView(t, _details!))
-              else ...[
-                _tabs(t),
-                if (_searching) _searchField() else if (_tab == 0) _recentStrip(t),
-                const SizedBox(height: 10),
-                Expanded(child: _list_(t)),
+          child: Builder(builder: (ctx) {
+            final compact = MediaQuery.sizeOf(ctx).height < 650;
+            final gap = compact ? 6.0 : 10.0;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                _hero(t),
+                SizedBox(height: gap),
+                if (_details != null)
+                  Expanded(child: _detailsView(t, _details!))
+                else ...[
+                  _tabs(t),
+                  if (_searching)
+                    _searchField()
+                  else if (_tab == 0)
+                    _recentStrip(t),
+                  SizedBox(height: gap),
+                  Expanded(child: _list_(t)),
+                ],
+                _sliders(t),
               ],
-              _sliders(t),
-            ],
-          ),
+            );
+          }),
         );
       },
     );

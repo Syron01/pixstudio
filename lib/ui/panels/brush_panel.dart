@@ -48,9 +48,10 @@ Future<void> _saveFavorites() async {
 enum _Scope { category, all, favorites }
 
 class BrushPanel extends StatefulWidget {
-  const BrushPanel({super.key, required this.c});
+  const BrushPanel({super.key, required this.c, this.onClose});
 
   final EditorController c;
+  final VoidCallback? onClose;
 
   @override
   State<BrushPanel> createState() => _BrushPanelState();
@@ -243,11 +244,37 @@ class _BrushPanelState extends State<BrushPanel> {
   Widget _header(BuildContext context, PxTokens t, int count) {
     return Row(
       children: [
-        Text(tr(context, 'Brushes'),
-            style: Px.display(context, 18, weight: FontWeight.w600)),
-        const SizedBox(width: 8),
-        Text('$count',
-            style: Px.body(context, 11, weight: FontWeight.w600, color: t.muted)),
+        Expanded(
+          child: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  tr(context, 'Brushes'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.display(context, 18, weight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '$count',
+                style: Px.body(context, 11,
+                    weight: FontWeight.w600, color: t.muted),
+              ),
+            ],
+          ),
+        ),
+        if (widget.onClose != null)
+          SizedBox(
+            width: 44,
+            height: 44,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              tooltip: tr(context, 'Close'),
+              icon: Icon(Icons.close, size: 20, color: t.text),
+              onPressed: widget.onClose,
+            ),
+          ),
       ],
     );
   }
@@ -264,20 +291,25 @@ class _BrushPanelState extends State<BrushPanel> {
         hintStyle: Px.body(context, 13, color: t.muted),
         prefixIcon: Icon(Icons.search, size: 18, color: t.muted),
         prefixIconConstraints:
-            const BoxConstraints(minWidth: 36, minHeight: 36),
+            const BoxConstraints(minWidth: 44, minHeight: 44),
         suffixIcon: _query.isEmpty
             ? null
-            : InkWell(
-                borderRadius: BorderRadius.circular(999),
-                onTap: () => setState(() {
-                  _search.clear();
-                  _query = '';
-                }),
-                child: Icon(Icons.close, size: 16, color: t.muted),
+            : SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  padding: EdgeInsets.zero,
+                  tooltip: tr(context, 'Clear'),
+                  icon: Icon(Icons.close, size: 16, color: t.muted),
+                  onPressed: () => setState(() {
+                    _search.clear();
+                    _query = '';
+                  }),
+                ),
               ),
         suffixIconConstraints:
-            const BoxConstraints(minWidth: 36, minHeight: 36),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 9),
+            const BoxConstraints(minWidth: 44, minHeight: 44),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
         filled: true,
         fillColor: t.panel,
         border: OutlineInputBorder(
@@ -296,37 +328,57 @@ class _BrushPanelState extends State<BrushPanel> {
     );
   }
 
-  Widget _chip(BuildContext context, String label, IconData? icon,
+  Widget _chip(BuildContext context, PxTokens t, String label, IconData? icon,
       bool selected, VoidCallback onTap) {
-    return Center(
-      child: PxPill(
-        label: label,
-        icon: icon,
-        small: true,
-        selected: selected,
+    final fill = selected ? t.accent : t.well;
+    final fg = selected ? t.onAccent : t.text;
+    return Material(
+      color: fill,
+      borderRadius: BorderRadius.circular(999),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
         onTap: onTap,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 44),
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          alignment: Alignment.center,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 14, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                label,
+                style: Px.body(context, 12, weight: FontWeight.w600, color: fg),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _scopeChips(BuildContext context) {
+  Widget _scopeChips(BuildContext context, PxTokens t) {
     final items = <Widget>[
-      _chip(context, tr(context, 'Favorites'), Icons.star_rounded,
+      _chip(context, t, tr(context, 'Favorites'), Icons.star_rounded,
           _scope == _Scope.favorites && _query.isEmpty,
           () => _setScope(_Scope.favorites)),
-      _chip(context, tr(context, 'All'), null,
+      _chip(context, t, tr(context, 'All'), null,
           _scope == _Scope.all && _query.isEmpty,
           () => _setScope(_Scope.all)),
       for (final cat in BrushCategory.values)
         _chip(
             context,
+            t,
             _categoryLabel(context, cat),
             null,
             _scope == _Scope.category && _cat == cat && _query.isEmpty,
             () => _setScope(_Scope.category, cat: cat)),
     ];
     return SizedBox(
-      height: 34,
+      height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: items.length,
@@ -337,7 +389,8 @@ class _BrushPanelState extends State<BrushPanel> {
   }
 
   Widget _grid(BuildContext context, PxTokens t, EditorController c,
-      List<BrushDef> list) {
+      List<BrushDef> list,
+      {bool shrinkWrap = false}) {
     if (list.isEmpty) {
       final message = _query.trim().isNotEmpty
           ? tr(context, 'No brushes match your search.')
@@ -352,6 +405,8 @@ class _BrushPanelState extends State<BrushPanel> {
       );
     }
     return GridView.builder(
+      shrinkWrap: shrinkWrap,
+      physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: 2,
         mainAxisSpacing: 8,
@@ -431,12 +486,11 @@ class _BrushPanelState extends State<BrushPanel> {
           top: 0,
           right: 0,
           child: SizedBox(
-            width: 30,
-            height: 30,
+            width: 44,
+            height: 44,
             child: IconButton(
               padding: EdgeInsets.zero,
-              iconSize: 16,
-              visualDensity: VisualDensity.compact,
+              iconSize: 18,
               tooltip: fav
                   ? tr(context, 'Remove from favorites')
                   : tr(context, 'Add to favorites'),
@@ -504,40 +558,68 @@ class _BrushPanelState extends State<BrushPanel> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Material(
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => setState(() => _advancedOpen = !_advancedOpen),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-              child: Row(
-                children: [
-                  Icon(Icons.tune, size: 16, color: t.muted),
-                  const SizedBox(width: 8),
-                  Text(tr(context, 'Advanced'),
-                      style: Px.body(context, 13, weight: FontWeight.w600)),
-                  const Spacer(),
-                  if (tuned)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: PxPill(
-                        label: tr(context, 'Reset'),
-                        small: true,
-                        filled: false,
-                        onTap: () => _reset(c, b),
+        Row(
+          children: [
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                borderRadius: BorderRadius.circular(12),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => setState(() => _advancedOpen = !_advancedOpen),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        children: [
+                          Icon(Icons.tune, size: 16, color: t.muted),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              tr(context, 'Advanced'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: Px.body(context, 13,
+                                  weight: FontWeight.w600),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          AnimatedRotation(
+                            turns: _advancedOpen ? 0.5 : 0,
+                            duration: const Duration(milliseconds: 200),
+                            child: Icon(Icons.expand_more,
+                                size: 18, color: t.muted),
+                          ),
+                        ],
                       ),
                     ),
-                  AnimatedRotation(
-                    turns: _advancedOpen ? 0.5 : 0,
-                    duration: const Duration(milliseconds: 200),
-                    child: Icon(Icons.expand_more, size: 18, color: t.muted),
                   ),
-                ],
+                ),
               ),
             ),
-          ),
+            if (tuned) ...[
+              const SizedBox(width: 8),
+              Material(
+                color: t.well,
+                borderRadius: BorderRadius.circular(999),
+                clipBehavior: Clip.antiAlias,
+                child: InkWell(
+                  onTap: () => _reset(c, b),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 14),
+                    alignment: Alignment.center,
+                    child: Text(
+                      tr(context, 'Reset'),
+                      style: Px.body(context, 12,
+                          weight: FontWeight.w600, color: t.text),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
         AnimatedCrossFade(
           duration: const Duration(milliseconds: 220),
@@ -603,6 +685,75 @@ class _BrushPanelState extends State<BrushPanel> {
     );
   }
 
+  Widget _stabilizerModes(
+      BuildContext context, PxTokens t, EditorController c) {
+    const modes = [
+      (StabilizerMode.realtime, 'Real-time'),
+      (StabilizerMode.postCorrection, 'Post-correction'),
+      (StabilizerMode.rope, 'Lazy Rope'),
+    ];
+    Widget modeBtn(StabilizerMode mode, String label) {
+      final sel = c.stabilizerMode == mode;
+      return Material(
+        color: sel ? t.panel : Colors.transparent,
+        borderRadius: BorderRadius.circular(9),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () {
+            c.stabilizerMode = mode;
+            c.notify();
+          },
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              child: Center(
+                child: Text(
+                  tr(context, label),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.body(
+                    context,
+                    12,
+                    weight: sel ? FontWeight.w600 : FontWeight.w400,
+                    color: sel ? t.text : t.muted,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: t.well,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: LayoutBuilder(builder: (context, box) {
+        if (box.maxWidth >= 260) {
+          return Row(
+            children: [
+              for (final (mode, label) in modes)
+                Expanded(child: modeBtn(mode, label)),
+            ],
+          );
+        }
+        return SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (mode, label) in modes) modeBtn(mode, label),
+            ],
+          ),
+        );
+      }),
+    );
+  }
+
   Widget _controls(BuildContext context, PxTokens t, EditorController c) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -645,23 +796,41 @@ class _BrushPanelState extends State<BrushPanel> {
             c.notify();
           },
         ),
-        const SizedBox(height: 2),
-        Row(
-          children: [
-            Expanded(
-              child: Text(tr(context, 'Pressure'),
-                  style: Px.body(context, 13, weight: FontWeight.w600)),
-            ),
-            Switch(
-              value: c.pressureEnabled,
-              activeTrackColor: t.accent,
-              thumbColor: WidgetStatePropertyAll<Color>(t.text),
-              onChanged: (v) {
-                c.pressureEnabled = v;
-                c.notify();
-              },
-            ),
-          ],
+        const SizedBox(height: 6),
+        _stabilizerModes(context, t, c),
+        const SizedBox(height: 4),
+        ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(tr(context, 'Pressure'),
+                    style: Px.body(context, 13, weight: FontWeight.w600)),
+              ),
+              Switch(
+                value: c.pressureEnabled,
+                activeTrackColor: t.accent,
+                thumbColor: WidgetStatePropertyAll<Color>(t.text),
+                onChanged: (v) {
+                  c.pressureEnabled = v;
+                  c.notify();
+                },
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 4),
+        PxSlider(
+          value: c.pressureGamma.clamp(0.3, 2.5).toDouble(),
+          min: 0.3,
+          max: 2.5,
+          step: 0.05,
+          label: tr(context, 'Pressure sensitivity'),
+          format: (v) => v.toStringAsFixed(2),
+          onChanged: (v) {
+            c.pressureGamma = v;
+            c.notify();
+          },
         ),
         _advanced(context, t, c, c.brush),
       ],
@@ -681,7 +850,7 @@ class _BrushPanelState extends State<BrushPanel> {
           final list = _visibleBrushes(context);
           final header = _header(context, t, list.length);
           final search = _searchField(context, t);
-          final chips = _scopeChips(context);
+          final chips = _scopeChips(context, t);
           final controls = _controls(context, t, c);
           final Widget body;
           if (finite && !compact) {
@@ -717,7 +886,7 @@ class _BrushPanelState extends State<BrushPanel> {
                   const SizedBox(height: 8),
                   chips,
                   const SizedBox(height: 10),
-                  SizedBox(height: 280, child: _grid(context, t, c, list)),
+                  _grid(context, t, c, list, shrinkWrap: true),
                   const SizedBox(height: 12),
                   controls,
                 ],

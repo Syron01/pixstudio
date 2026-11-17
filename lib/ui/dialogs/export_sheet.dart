@@ -11,7 +11,7 @@ import '../l10n.dart';
 import '../theme.dart';
 
 Future<void> showExportSheet(BuildContext context, EditorController c) {
-  return showPxSheet<void>(context, _ExportSheet(c: c));
+  return showPxSheet<void>(context, _ExportSheet(c: c), maxWidth: 520);
 }
 
 class _LayerJob {
@@ -167,89 +167,183 @@ class _ExportSheetState extends State<_ExportSheet> {
   Widget build(BuildContext context) {
     final t = Px.of(context);
     final timelapseCount = c.timelapseFrames.length;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Text(tr(context, 'Export'),
-                style: Px.display(context, 18, weight: FontWeight.w500)),
-            const Spacer(),
-            if (_busy)
-              SizedBox(
-                width: 16,
-                height: 16,
-                child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
-              ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-          decoration: BoxDecoration(
-            color: t.well,
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Wrap(
-            spacing: 12,
-            runSpacing: 4,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              _infoItem(
-                context,
-                Icons.aspect_ratio_outlined,
-                '${c.doc.width} × ${c.doc.height} px',
-              ),
-              _infoItem(
-                context,
-                Icons.layers_outlined,
-                '${c.doc.layers.length} ${tr(context, 'Layers')}',
-              ),
-              if (c.doc.frames.length > 1)
-                _infoItem(
-                  context,
-                  Icons.movie_outlined,
-                  '${c.doc.frames.length} ${tr(context, 'Frame')}',
-                ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 10),
-        Tooltip(
-          message: tr(context, 'White background'),
-          child: Row(
+    return SingleChildScrollView(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
             children: [
               Expanded(
-                child: Text(tr(context, 'White background'),
-                    style: Px.body(context, 13)),
+                child: Text(
+                  tr(context, 'Export'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Px.display(context, 18, weight: FontWeight.w500),
+                ),
               ),
-              Switch(
-                value: _white,
-                onChanged:
-                    _busy ? null : (v) => setState(() => _white = v),
-                activeThumbColor: t.pill,
-                activeTrackColor: t.accent,
-                inactiveThumbColor: t.muted,
-                inactiveTrackColor: t.panel,
+              if (_busy) ...[
+                SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: t.accent,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  tooltip: tr(context, 'Close'),
+                  onPressed: () => Navigator.pop(context),
+                  padding: EdgeInsets.zero,
+                  constraints:
+                      const BoxConstraints.tightFor(width: 44, height: 44),
+                  style: IconButton.styleFrom(
+                    backgroundColor: t.well,
+                    shape: const CircleBorder(),
+                  ),
+                  icon: Icon(Icons.close_rounded, color: t.text, size: 20),
+                ),
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: [
-            _pill('Export PNG', Icons.image_outlined, () => _run(_png)),
-            _pill('Export JPEG', Icons.photo_outlined, () => _run(_jpeg)),
-            _pill('Export GIF', Icons.gif_box_outlined, () => _run(_gif)),
-            _timelapsePill(context, timelapseCount),
-            _pill('Save project', Icons.save_outlined, _saveProject),
-          ],
-        ),
-      ],
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: t.well,
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Wrap(
+              spacing: 12,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                _infoItem(
+                  context,
+                  Icons.aspect_ratio_outlined,
+                  '${c.doc.width} × ${c.doc.height} px',
+                ),
+                _infoItem(
+                  context,
+                  Icons.layers_outlined,
+                  '${c.doc.layers.length} ${tr(context, 'Layers')}',
+                ),
+                if (c.doc.frames.length > 1)
+                  _infoItem(
+                    context,
+                    Icons.movie_outlined,
+                    '${c.doc.frames.length} ${tr(context, 'Frame')}',
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 8),
+          Tooltip(
+            message: tr(context, 'White background'),
+            child: Material(
+              color: Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: _busy ? null : () => setState(() => _white = !_white),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 44),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            tr(context, 'White background'),
+                            style: Px.body(context, 13),
+                          ),
+                        ),
+                        Switch(
+                          value: _white,
+                          onChanged:
+                              _busy ? null : (v) => setState(() => _white = v),
+                          materialTapTargetSize: MaterialTapTargetSize.padded,
+                          activeThumbColor: t.pill,
+                          activeTrackColor: t.accent,
+                          inactiveThumbColor: t.muted,
+                          inactiveTrackColor: t.panel,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final twoColumnAll = constraints.maxWidth >= 340;
+              final pngBtn = _actionButton(
+                'Export PNG',
+                Icons.image_outlined,
+                () => _run(_png),
+              );
+              final jpegBtn = _actionButton(
+                'Export JPEG',
+                Icons.photo_outlined,
+                () => _run(_jpeg),
+              );
+              final gifBtn = _actionButton(
+                'Export GIF',
+                Icons.gif_box_outlined,
+                () => _run(_gif),
+              );
+              final timelapseBtn = _actionButton(
+                'Export timelapse',
+                Icons.timelapse_outlined,
+                () => _run(_timelapse),
+                badge: timelapseCount,
+              );
+              final saveBtn = _actionButton(
+                'Save project',
+                Icons.save_outlined,
+                _saveProject,
+              );
+
+              return Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: pngBtn),
+                      const SizedBox(width: 8),
+                      Expanded(child: jpegBtn),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  if (twoColumnAll)
+                    Row(
+                      children: [
+                        Expanded(child: gifBtn),
+                        const SizedBox(width: 8),
+                        Expanded(child: timelapseBtn),
+                      ],
+                    )
+                  else ...[
+                    SizedBox(width: double.infinity, child: gifBtn),
+                    const SizedBox(height: 8),
+                    SizedBox(width: double.infinity, child: timelapseBtn),
+                  ],
+                  const SizedBox(height: 8),
+                  SizedBox(width: double.infinity, child: saveBtn),
+                ],
+              );
+            },
+          ),
+        ],
+      ),
     );
   }
 
@@ -260,63 +354,87 @@ class _ExportSheetState extends State<_ExportSheet> {
       children: [
         Icon(icon, size: 14, color: t.muted),
         const SizedBox(width: 5),
-        Text(label, style: Px.body(context, 12, color: t.muted)),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Px.body(context, 12, color: t.muted),
+          ),
+        ),
       ],
     );
   }
 
-  Widget _timelapsePill(BuildContext context, int count) {
+  Widget _actionButton(
+    String key,
+    IconData icon,
+    VoidCallback onTap, {
+    int? badge,
+  }) {
     final t = Px.of(context);
-    final label = tr(context, 'Export timelapse');
+    final label = tr(context, key);
     return Tooltip(
       message: label,
-      child: Material(
-        color: t.pill,
-        borderRadius: BorderRadius.circular(999),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: _busy ? null : () => _run(_timelapse),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(Icons.timelapse_outlined, size: 14, color: t.pillText),
-                const SizedBox(width: 8),
-                Text(
-                  label,
-                  style: Px.body(context, 12,
-                      weight: FontWeight.w600, color: t.pillText),
+      child: Semantics(
+        button: true,
+        label: label,
+        child: Material(
+          color: t.pill,
+          borderRadius: BorderRadius.circular(999),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: _busy ? null : onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 15, color: t.pillText),
+                    const SizedBox(width: 7),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(
+                          context,
+                          13,
+                          weight: FontWeight.w600,
+                          color: t.pillText,
+                        ),
+                      ),
+                    ),
+                    if (badge != null) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: t.pillText.withValues(alpha: 0.16),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '$badge',
+                          style: Px.body(
+                            context,
+                            10,
+                            weight: FontWeight.w700,
+                            color: t.pillText,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-                const SizedBox(width: 6),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  decoration: BoxDecoration(
-                    color: t.pillText.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '$count',
-                    style: Px.body(context, 10,
-                        weight: FontWeight.w700, color: t.pillText),
-                  ),
-                ),
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
-
-  Widget _pill(String label, IconData icon, VoidCallback onTap) => Tooltip(
-        message: tr(context, label),
-        child: PxPill(
-          label: tr(context, label),
-          icon: icon,
-          small: true,
-          onTap: _busy ? null : onTap,
-        ),
-      );
 }

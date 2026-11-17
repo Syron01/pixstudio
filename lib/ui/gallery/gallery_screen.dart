@@ -14,7 +14,7 @@ import '../l10n.dart';
 import '../theme.dart';
 import 'new_project_dialog.dart';
 
-const double _contentMaxWidth = 1100;
+const double _contentMaxWidth = 1360;
 const double _topBarHeight = 56;
 const double _bottomBarHeight = 60;
 const double _tileGap = 12;
@@ -379,6 +379,104 @@ class _GalleryScreenState extends State<GalleryScreen>
     }
   }
 
+  Future<void> _showCardContextMenu(
+    ProjectMeta meta,
+    Offset globalPosition,
+  ) async {
+    final t = Px.of(context);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    final size = overlay?.size ?? MediaQuery.sizeOf(context);
+    final position = RelativeRect.fromLTRB(
+      globalPosition.dx,
+      globalPosition.dy,
+      size.width - globalPosition.dx,
+      size.height - globalPosition.dy,
+    );
+
+    PopupMenuItem<String> item({
+      required String value,
+      required IconData icon,
+      required String label,
+      Color? color,
+    }) {
+      final fg = color ?? t.text;
+      return PopupMenuItem<String>(
+        value: value,
+        height: 44,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 18, color: fg),
+            const SizedBox(width: 12),
+            Text(
+              label,
+              style: Px.body(
+                context,
+                14,
+                weight: FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final choice = await showMenu<String>(
+      context: context,
+      position: position,
+      color: t.panel,
+      elevation: 6,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: t.panelBorder),
+      ),
+      items: [
+        item(
+          value: 'open',
+          icon: Icons.open_in_new_rounded,
+          label: tr(context, 'Open'),
+        ),
+        item(
+          value: 'rename',
+          icon: Icons.edit_outlined,
+          label: tr(context, 'Rename'),
+        ),
+        item(
+          value: 'export',
+          icon: Icons.ios_share_rounded,
+          label: tr(context, 'Export'),
+        ),
+        item(
+          value: 'duplicate',
+          icon: Icons.copy_rounded,
+          label: tr(context, 'Duplicate'),
+        ),
+        const PopupMenuDivider(height: 1),
+        item(
+          value: 'delete',
+          icon: Icons.delete_outline,
+          label: tr(context, 'Delete'),
+          color: t.danger,
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case 'open':
+        widget.onOpen(meta.id);
+      case 'rename':
+        await _rename(meta);
+      case 'export':
+        await _exportPng(meta);
+      case 'duplicate':
+        await _duplicate([meta]);
+      case 'delete':
+        await _delete([meta]);
+    }
+  }
+
   Future<void> _showPleaseSelect(List<ProjectMeta> targets) async {
     if (targets.isEmpty) return;
     final anchor = _moreAnchorX();
@@ -520,18 +618,23 @@ class _GalleryScreenState extends State<GalleryScreen>
                 label: allSelected
                     ? tr(context, 'Clear')
                     : tr(context, 'Select all'),
+                tooltip: allSelected
+                    ? tr(context, 'Clear')
+                    : tr(context, 'Select all'),
                 onTap: visible.isEmpty ? null : () => _selectAllVisible(visible),
               ),
               const SizedBox(width: 8),
               _ToolChip(
                 icon: Icons.copy_rounded,
                 label: tr(context, 'Duplicate'),
+                tooltip: tr(context, 'Duplicate'),
                 onTap: targets.isEmpty ? null : () => _duplicate(targets),
               ),
               const SizedBox(width: 8),
               _ToolChip(
                 icon: Icons.delete_outline,
                 label: tr(context, 'Delete'),
+                tooltip: tr(context, 'Delete'),
                 danger: true,
                 onTap: targets.isEmpty ? null : () => _delete(targets),
               ),
@@ -573,6 +676,7 @@ class _GalleryScreenState extends State<GalleryScreen>
             child: _ToolChip(
               icon: Icons.search_rounded,
               label: tr(context, 'Search'),
+              tooltip: tr(context, 'Search artworks'),
               alignLeft: true,
               onTap: _openSearch,
             ),
@@ -585,6 +689,8 @@ class _GalleryScreenState extends State<GalleryScreen>
             label: _sort == _GallerySort.newest
                 ? tr(context, 'Newest')
                 : tr(context, 'Name'),
+            tooltip:
+                '${tr(context, 'Sort by')}: ${_sort == _GallerySort.newest ? tr(context, 'Newest') : tr(context, 'Name')}',
             onTap: _toggleSort,
           ),
           const SizedBox(width: 8),
@@ -708,7 +814,9 @@ class _GalleryScreenState extends State<GalleryScreen>
     return LayoutBuilder(
       builder: (context, c) {
         final width = math.min(c.maxWidth, _contentMaxWidth);
-        final cols = width >= 900
+        final cols = width >= 1160
+            ? 6
+            : width >= 900
             ? 5
             : width >= 680
             ? 4
@@ -782,6 +890,9 @@ class _GalleryScreenState extends State<GalleryScreen>
                               onMore: _selectMode
                                   ? null
                                   : () => _showCardActions(meta),
+                              onContextMenu: _selectMode
+                                  ? null
+                                  : (pos) => _showCardContextMenu(meta, pos),
                             );
                           },
                         ),
@@ -941,7 +1052,16 @@ class _ToolChip extends StatelessWidget {
         ),
       ),
     );
-    return tooltip != null ? Tooltip(message: tooltip!, child: chip) : chip;
+    final interactive = MouseRegion(
+      cursor: onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      child: chip,
+    );
+    final tip = tooltip ?? label;
+    return tip != null
+        ? Tooltip(message: tip, child: interactive)
+        : interactive;
   }
 }
 
@@ -956,6 +1076,7 @@ class _ArtTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onMore,
+    this.onContextMenu,
   });
 
   final ProjectMeta meta;
@@ -964,6 +1085,7 @@ class _ArtTile extends StatefulWidget {
   final bool selected;
   final VoidCallback onTap;
   final VoidCallback? onMore;
+  final ValueChanged<Offset>? onContextMenu;
 
   @override
   State<_ArtTile> createState() => _ArtTileState();
@@ -1000,12 +1122,22 @@ class _ArtTileState extends State<_ArtTile> {
   Widget build(BuildContext context) {
     final t = Px.of(context);
     final meta = widget.meta;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: widget.onTap,
-      onLongPress: widget.onMore,
-      child: Column(
-        children: [
+    return Tooltip(
+      message: '${meta.name} · ${meta.width} × ${meta.height} px',
+      waitDuration: const Duration(milliseconds: 500),
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          onLongPress: widget.onMore,
+          onSecondaryTapUp: widget.onContextMenu == null
+              ? null
+              : (details) => widget.onContextMenu!(details.globalPosition),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            child: Column(
+              children: [
           Expanded(
             child: Container(
               clipBehavior: Clip.antiAlias,
@@ -1112,6 +1244,9 @@ class _ArtTileState extends State<_ArtTile> {
             ),
           ),
         ],
+      ),
+          ),
+        ),
       ),
     );
   }
@@ -1307,23 +1442,27 @@ class _PleaseSelectPopup extends StatelessWidget {
   static const double _arrowW = 22;
   static const double _arrowH = 10;
 
-  Widget _row(BuildContext context, String label, String value, Color color) {
+  Widget _row(
+    BuildContext context,
+    String label,
+    String? value,
+    Color color, {
+    FontWeight weight = FontWeight.w400,
+    bool center = false,
+  }) {
     return InkWell(
       onTap: () => Navigator.pop(context, value),
-      child: SizedBox(
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
         height: 52,
         width: double.infinity,
-        child: Align(
-          alignment: Alignment.centerLeft,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Px.body(context, 16, color: color),
-            ),
-          ),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: center ? Alignment.center : Alignment.centerLeft,
+        child: Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Px.body(context, 16, weight: weight, color: color),
         ),
       ),
     );
@@ -1364,19 +1503,36 @@ class _PleaseSelectPopup extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
-                      child: Text(
-                        tr(context, 'Please select'),
-                        textAlign: TextAlign.center,
-                        style: Px.body(
-                          context,
-                          16,
-                          color: t.text,
-                        ),
+                      padding: const EdgeInsets.fromLTRB(6, 6, 6, 4),
+                      child: Row(
+                        children: [
+                          const SizedBox(width: 44, height: 44),
+                          Expanded(
+                            child: Text(
+                              tr(context, 'Please select'),
+                              textAlign: TextAlign.center,
+                              style: Px.body(
+                                context,
+                                16,
+                                weight: FontWeight.w600,
+                                color: t.text,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: tr(context, 'Close'),
+                            constraints: const BoxConstraints(
+                              minWidth: 44,
+                              minHeight: 44,
+                            ),
+                            icon: Icon(Icons.close, color: t.muted, size: 20),
+                            onPressed: () => Navigator.pop(context),
+                          ),
+                        ],
                       ),
                     ),
                     Container(
-                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       decoration: BoxDecoration(
                         color: _popupRow,
                         borderRadius: BorderRadius.circular(12),
@@ -1395,6 +1551,22 @@ class _PleaseSelectPopup extends StatelessWidget {
                             _row(context, items[i].$1, items[i].$2, items[i].$3),
                           ],
                         ],
+                      ),
+                    ),
+                    Container(
+                      margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+                      decoration: BoxDecoration(
+                        color: _popupRow,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: _row(
+                        context,
+                        tr(context, 'Cancel'),
+                        null,
+                        const Color(0xFF111111),
+                        weight: FontWeight.w600,
+                        center: true,
                       ),
                     ),
                   ],

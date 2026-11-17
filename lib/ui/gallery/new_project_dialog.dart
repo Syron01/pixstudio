@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/raster.dart';
 import '../../engine/document.dart';
@@ -55,6 +56,8 @@ class NewProjectDialog extends StatefulWidget {
 }
 
 class _NewProjectDialogState extends State<NewProjectDialog> {
+  static const int _minDim = 16;
+  static const int _maxDim = 4096;
   static final int _customIndex = kCanvasPresets.indexWhere((p) => p.isCustom);
 
   late final TextEditingController _name = TextEditingController(
@@ -122,8 +125,17 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     });
   }
 
+  int? _parseRaw(TextEditingController controller) =>
+      int.tryParse(controller.text.trim());
+
+  bool _isValidDim(int? value) =>
+      value != null && value >= _minDim && value <= _maxDim;
+
+  bool get _isValid =>
+      _isValidDim(_parseRaw(_width)) && _isValidDim(_parseRaw(_height));
+
   int _dim(TextEditingController controller, int fallback) =>
-      (int.tryParse(controller.text.trim()) ?? fallback).clamp(16, 8192);
+      (_parseRaw(controller) ?? fallback).clamp(_minDim, _maxDim);
 
   String _formatRatio(int w, int h) {
     final g = w.gcd(h);
@@ -145,8 +157,9 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   }
 
   void _create() {
-    final w = _dim(_width, 2048);
-    final h = _dim(_height, 2048);
+    if (!_isValid) return;
+    final w = _parseRaw(_width)!;
+    final h = _parseRaw(_height)!;
     final name = _name.text.trim().isEmpty ? 'Untitled' : _name.text.trim();
     final raster = Raster(w, h);
     if (_background == 0) {
@@ -199,7 +212,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           ),
         ),
         IconButton(
-          tooltip: tr(context, 'Cancel'),
+          tooltip: tr(context, 'Close'),
           constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           icon: Icon(Icons.close, color: t.muted),
           onPressed: () => Navigator.pop(context),
@@ -231,11 +244,34 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
     },
   );
 
-  Widget _dimensions(BuildContext context, PxTokens t, int w, int h) {
+  Widget _dimensions(
+    BuildContext context,
+    PxTokens t,
+    int w,
+    int h, {
+    required bool wValid,
+    required bool hValid,
+    required bool narrow,
+  }) {
+    final valid = wValid && hValid;
     final aspect = w / h;
-    const box = 40.0;
+    final box = narrow ? 22.0 : 40.0;
     final previewW = aspect >= 1 ? box : box * aspect;
     final previewH = aspect >= 1 ? box / aspect : box;
+    final previewRect = AnimatedContainer(
+      duration: const Duration(milliseconds: 200),
+      curve: Curves.easeOutCubic,
+      width: math.max(6, previewW),
+      height: math.max(6, previewH),
+      decoration: BoxDecoration(
+        color: t.canvasBg,
+        border: Border.all(
+          color: t.muted.withValues(alpha: 0.45),
+          width: 1,
+        ),
+        borderRadius: BorderRadius.circular(3),
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -248,9 +284,10 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 children: [
                   _fieldLabel(context, tr(context, 'Width')),
                   const SizedBox(height: 6),
-                  PxField(
+                  _DimField(
                     controller: _width,
-                    keyboardType: TextInputType.number,
+                    hint: '$_minDim–$_maxDim',
+                    invalid: !wValid,
                     onSubmitted: (_) => _create(),
                   ),
                 ],
@@ -286,35 +323,23 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                 children: [
                   _fieldLabel(context, tr(context, 'Height')),
                   const SizedBox(height: 6),
-                  PxField(
+                  _DimField(
                     controller: _height,
-                    keyboardType: TextInputType.number,
+                    hint: '$_minDim–$_maxDim',
+                    invalid: !hValid,
                     onSubmitted: (_) => _create(),
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 8),
-            SizedBox(
-              width: box,
-              height: 44,
-              child: Center(
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 200),
-                  curve: Curves.easeOutCubic,
-                  width: math.max(6, previewW),
-                  height: math.max(6, previewH),
-                  decoration: BoxDecoration(
-                    color: t.canvasBg,
-                    border: Border.all(
-                      color: t.muted.withValues(alpha: 0.45),
-                      width: 1,
-                    ),
-                    borderRadius: BorderRadius.circular(3),
-                  ),
-                ),
+            if (!narrow) ...[
+              const SizedBox(width: 8),
+              SizedBox(
+                width: box,
+                height: 44,
+                child: Center(child: previewRect),
               ),
-            ),
+            ],
           ],
         ),
         const SizedBox(height: 10),
@@ -340,24 +365,45 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   ),
                 ),
               ),
+              if (narrow) ...[
+                const SizedBox(width: 8),
+                Container(
+                  width: 30,
+                  height: 30,
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    color: t.panel,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: t.panelBorder),
+                  ),
+                  child: Center(child: previewRect),
+                ),
+              ],
             ],
           ),
         ),
         const SizedBox(height: 6),
         Text(
-          tr(context, 'Each side from 16 to 8192 px.'),
-          style: Px.body(context, 11, color: t.muted),
+          valid
+              ? tr(context, 'Each side from 16 to 4096 px.')
+              : tr(context, 'Enter a width and height between 16 and 4096 px.'),
+          style: Px.body(
+            context,
+            11,
+            color: valid ? t.muted : t.danger,
+            weight: valid ? FontWeight.w400 : FontWeight.w600,
+          ),
         ),
       ],
     );
   }
 
-  Widget _footer(BuildContext context, double hPad) => Padding(
+  Widget _footer(BuildContext context, double hPad, bool valid) => Padding(
     padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 16),
     child: Row(
       children: [
         ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
+          constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
           child: PxPill(
             label: tr(context, 'Cancel'),
             filled: false,
@@ -365,13 +411,16 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
           ),
         ),
         const Spacer(),
-        ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
-          child: PxPill(
-            label: tr(context, 'Create'),
-            icon: Icons.check,
-            selected: true,
-            onTap: _create,
+        Opacity(
+          opacity: valid ? 1 : 0.45,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            child: PxPill(
+              label: tr(context, 'Create'),
+              icon: Icons.check,
+              selected: true,
+              onTap: valid ? _create : null,
+            ),
           ),
         ),
       ],
@@ -381,9 +430,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
+    final rawW = _parseRaw(_width);
+    final rawH = _parseRaw(_height);
+    final wValid = _isValidDim(rawW);
+    final hValid = _isValidDim(rawH);
+    final valid = wValid && hValid;
     final w = _dim(_width, 2048);
     final h = _dim(_height, 2048);
     final screen = MediaQuery.sizeOf(context);
+    final narrow = screen.width < 380;
     final hPad = screen.width < 400 ? 18.0 : 24.0;
     // Dialog provides the Material ancestor PxField needs. The body scrolls
     // while the header and footer stay pinned, so Create is always reachable.
@@ -431,7 +486,15 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                         const SizedBox(height: 18),
                         _fieldLabel(context, tr(context, 'Dimensions (px)')),
                         const SizedBox(height: 8),
-                        _dimensions(context, t, w, h),
+                        _dimensions(
+                          context,
+                          t,
+                          w,
+                          h,
+                          wValid: wValid,
+                          hValid: hValid,
+                          narrow: narrow,
+                        ),
                         const SizedBox(height: 18),
                         _fieldLabel(context, tr(context, 'Background')),
                         const SizedBox(height: 8),
@@ -452,7 +515,7 @@ class _NewProjectDialogState extends State<NewProjectDialog> {
                   ),
                 ),
                 Divider(height: 1, color: t.panelBorder),
-                _footer(context, hPad),
+                _footer(context, hPad, valid),
               ],
             ),
           ),
@@ -530,6 +593,57 @@ class _PresetTile extends StatelessWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _DimField extends StatelessWidget {
+  const _DimField({
+    required this.controller,
+    required this.invalid,
+    this.hint,
+    this.onSubmitted,
+  });
+
+  final TextEditingController controller;
+  final bool invalid;
+  final String? hint;
+  final ValueChanged<String>? onSubmitted;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Px.of(context);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(999),
+      borderSide: invalid
+          ? BorderSide(color: t.danger, width: 1.5)
+          : BorderSide.none,
+    );
+    return TextField(
+      controller: controller,
+      keyboardType: TextInputType.number,
+      inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+      onSubmitted: onSubmitted,
+      style: Px.body(context, 14, color: invalid ? t.danger : t.text),
+      cursorColor: invalid ? t.danger : t.accent,
+      decoration: InputDecoration(
+        hintText: hint,
+        hintStyle: Px.body(context, 14, color: t.muted),
+        filled: true,
+        fillColor: t.well,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 10,
+          vertical: 12,
+        ),
+        border: border,
+        enabledBorder: border,
+        focusedBorder: invalid
+            ? border
+            : OutlineInputBorder(
+                borderRadius: BorderRadius.circular(999),
+                borderSide: BorderSide.none,
+              ),
       ),
     );
   }

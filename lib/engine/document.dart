@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../core/blend.dart';
@@ -14,7 +15,10 @@ class PaintLayer {
     this.locked = false,
     this.alphaLock = false,
     this.clipped = false,
+    this.version = 0,
   });
+
+  static int _globalRev = 0;
 
   final String id;
   String name;
@@ -25,9 +29,11 @@ class PaintLayer {
   bool locked;
   bool alphaLock;
   bool clipped;
-  int version = 0;
+  int version;
 
-  void bump() => version++;
+  /// Advances [version] using a process-wide monotonic revision so restored
+  /// layers from [UndoStack] can never collide with cached GPU images.
+  void bump() => version = ++_globalRev;
 
   PaintLayer copyProps() => PaintLayer(
         id: id,
@@ -39,6 +45,7 @@ class PaintLayer {
         locked: locked,
         alphaLock: alphaLock,
         clipped: clipped,
+        version: version,
       );
 }
 
@@ -60,8 +67,8 @@ class PaintDocument {
     DateTime? created,
   }) : created = created ?? DateTime.now();
 
-  final int width;
-  final int height;
+  int width;
+  int height;
   List<Frame> frames;
   int frameIndex;
   String name;
@@ -73,6 +80,16 @@ class PaintDocument {
   List<PaintLayer> get layers => frame.layers;
 
   void touch() => modified = DateTime.now();
+}
+
+class RegionSnapshot {
+  RegionSnapshot(this.x0, this.y0, this.w, this.h, this.bytes);
+
+  final int x0;
+  final int y0;
+  final int w;
+  final int h;
+  final Uint8List bytes;
 }
 
 class _LayerState {
@@ -88,10 +105,21 @@ class _FrameState {
 }
 
 class UndoEntry {
-  UndoEntry._(this._frames, this.frameIndex, this.pixels, this.byteSize);
+  UndoEntry._(
+    this._frames,
+    this.width,
+    this.height,
+    this.frameIndex,
+    this.pixels,
+    this.regions,
+    this.byteSize,
+  );
   final List<_FrameState> _frames;
+  final int width;
+  final int height;
   final int frameIndex;
   final Map<String, Uint8List> pixels;
+  final Map<String, RegionSnapshot> regions;
   final int byteSize;
 }
 
@@ -108,25 +136,183 @@ class UndoStack {
   bool get canRedo => _redo.isNotEmpty;
   int get undoCount => _undo.length;
 
+  static String _key(int fi, String id) => '$fi\u0000$id';
+
+  static List<_FrameState> _snapshotFrames(PaintDocument doc) => doc.frames
+      .map((f) => _FrameState(
+          f.layers.map((l) => _LayerState(l.copyProps(), l.raster)).toList(),
+          f.activeIndex))
+      .toList();
+
   static UndoEntry capture(PaintDocument doc, {Iterable<String>? changedLayers}) {
-    final frames = doc.frames
-        .map((f) => _FrameState(
-            f.layers.map((l) => _LayerState(l.copyProps(), l.raster)).toList(),
-            f.activeIndex))
-        .toList();
+    final frames = _snapshotFrames(doc);
     final pixels = <String, Uint8List>{};
     var size = 0;
-    final ids = changedLayers?.toSet() ??
-        doc.frames.expand((f) => f.layers).map((l) => l.id).toSet();
-    for (final f in doc.frames) {
-      for (final l in f.layers) {
-        if (ids.contains(l.id)) {
-          pixels[l.id] = Uint8List.fromList(l.raster.bytes);
+    if (changedLayers == null) {
+      for (var fi = 0; fi < doc.frames.length; fi++) {
+        for (final l in doc.frames[fi].layers) {
+          pixels[_key(fi, l.id)] = Uint8List.fromList(l.raster.bytes);
           size += l.raster.byteLength;
         }
       }
+    } else {
+      final ids = changedLayers.toSet();
+      if (ids.isNotEmpty && doc.frames.isNotEmpty) {
+        final activeFi = doc.frameIndex.clamp(0, doc.frames.length - 1);
+        final matched = <String>{};
+        for (final l in doc.frames[activeFi].layers) {
+          if (ids.contains(l.id)) {
+            pixels[_key(activeFi, l.id)] = Uint8List.fromList(l.raster.bytes);
+            size += l.raster.byteLength;
+            matched.add(l.id);
+          }
+        }
+        if (matched.length < ids.length) {
+          for (var fi = 0; fi < doc.frames.length; fi++) {
+            if (fi == activeFi) continue;
+            for (final l in doc.frames[fi].layers) {
+              if (ids.contains(l.id) && !matched.contains(l.id)) {
+                pixels[_key(fi, l.id)] = Uint8List.fromList(l.raster.bytes);
+                size += l.raster.byteLength;
+              }
+            }
+          }
+        }
+      }
     }
-    return UndoEntry._(frames, doc.frameIndex, pixels, size);
+    return UndoEntry._(
+        frames, doc.width, doc.height, doc.frameIndex, pixels, const {}, size);
+  }
+
+  /// Captures only the pixels inside `(x0, y0)..(x1, y1)` inclusive for [layerId],
+  /// making brush strokes 10x–100x faster and smaller in RAM than full-layer copies.
+  static UndoEntry captureRegion(
+    PaintDocument doc,
+    String layerId,
+    int x0,
+    int y0,
+    int x1,
+    int y1,
+  ) {
+    final cx0 = math.max(0, math.min(x0, doc.width - 1));
+    final cy0 = math.max(0, math.min(y0, doc.height - 1));
+    final cx1 = math.max(0, math.min(x1, doc.width - 1));
+    final cy1 = math.max(0, math.min(y1, doc.height - 1));
+    if (cx0 > cx1 || cy0 > cy1 || doc.frames.isEmpty) {
+      return capture(doc, changedLayers: const []);
+    }
+    final rw = cx1 - cx0 + 1;
+    final rh = cy1 - cy0 + 1;
+    if (rw * rh * 2 >= doc.width * doc.height) {
+      return capture(doc, changedLayers: [layerId]);
+    }
+    final activeFi = doc.frameIndex.clamp(0, doc.frames.length - 1);
+    PaintLayer? target;
+    var targetFi = activeFi;
+    for (final l in doc.frames[activeFi].layers) {
+      if (l.id == layerId) {
+        target = l;
+        break;
+      }
+    }
+    if (target == null) {
+      for (var fi = 0; fi < doc.frames.length; fi++) {
+        if (fi == activeFi) continue;
+        for (final l in doc.frames[fi].layers) {
+          if (l.id == layerId) {
+            target = l;
+            targetFi = fi;
+            break;
+          }
+        }
+        if (target != null) break;
+      }
+    }
+    if (target == null) {
+      return capture(doc, changedLayers: const []);
+    }
+    final frames = _snapshotFrames(doc);
+    final patch = _extractRegion(target.raster, cx0, cy0, rw, rh);
+    return UndoEntry._(
+      frames,
+      doc.width,
+      doc.height,
+      doc.frameIndex,
+      const {},
+      {_key(targetFi, layerId): RegionSnapshot(cx0, cy0, rw, rh, patch)},
+      patch.length,
+    );
+  }
+
+  static Uint8List _extractRegion(Raster r, int x0, int y0, int rw, int rh) {
+    final patch = Uint8List(rw * rh * 4);
+    final rowBytes = rw * 4;
+    final srcStride = r.width * 4;
+    final src = r.bytes;
+    final baseX = x0 * 4;
+    for (var y = 0; y < rh; y++) {
+      final srcOff = (y0 + y) * srcStride + baseX;
+      final dstOff = y * rowBytes;
+      patch.setRange(dstOff, dstOff + rowBytes, src, srcOff);
+    }
+    return patch;
+  }
+
+  static void _applyRegion(Raster r, RegionSnapshot reg) {
+    final rw = math.min(reg.w, r.width - reg.x0);
+    final rh = math.min(reg.h, r.height - reg.y0);
+    if (rw <= 0 || rh <= 0) return;
+    final copyBytes = rw * 4;
+    final srcRowBytes = reg.w * 4;
+    final dstStride = r.width * 4;
+    final dst = r.bytes;
+    final baseX = reg.x0 * 4;
+    for (var y = 0; y < rh; y++) {
+      final dstOff = (reg.y0 + y) * dstStride + baseX;
+      final srcOff = y * srcRowBytes;
+      dst.setRange(dstOff, dstOff + copyBytes, reg.bytes, srcOff);
+    }
+  }
+
+  static UndoEntry _captureCounterpart(PaintDocument doc, UndoEntry target) {
+    if (target.regions.isNotEmpty) {
+      final frames = _snapshotFrames(doc);
+      final regions = <String, RegionSnapshot>{};
+      var size = 0;
+      for (var fi = 0; fi < doc.frames.length; fi++) {
+        for (final l in doc.frames[fi].layers) {
+          final key = _key(fi, l.id);
+          final reg = target.regions[key] ?? target.regions[l.id];
+          if (reg != null) {
+            final patch =
+                _extractRegion(l.raster, reg.x0, reg.y0, reg.w, reg.h);
+            regions[key] =
+                RegionSnapshot(reg.x0, reg.y0, reg.w, reg.h, patch);
+            size += patch.length;
+          }
+        }
+      }
+      return UndoEntry._(frames, doc.width, doc.height, doc.frameIndex,
+          const {}, regions, size);
+    }
+    if (target.pixels.isNotEmpty) {
+      final frames = _snapshotFrames(doc);
+      final pixels = <String, Uint8List>{};
+      var size = 0;
+      for (var fi = 0; fi < doc.frames.length; fi++) {
+        for (final l in doc.frames[fi].layers) {
+          final key = _key(fi, l.id);
+          if (target.pixels.containsKey(key) ||
+              target.pixels.containsKey(l.id)) {
+            pixels[key] = Uint8List.fromList(l.raster.bytes);
+            size += l.raster.byteLength;
+          }
+        }
+      }
+      return UndoEntry._(frames, doc.width, doc.height, doc.frameIndex, pixels,
+          const {}, size);
+    }
+    return capture(doc, changedLayers: const []);
   }
 
   void push(UndoEntry e) {
@@ -138,30 +324,52 @@ class UndoStack {
     }
   }
 
+  /// Drops the most recent undo entry if nothing was actually committed yet.
+  void discardLast() {
+    if (_undo.isEmpty) return;
+    _used -= _undo.removeLast().byteSize;
+  }
+
   void restore(PaintDocument doc, UndoEntry e) {
+    doc.width = e.width;
+    doc.height = e.height;
     doc.frames = e._frames
         .map((f) => Frame(
             layers: f.layers
-                .map((s) => s.props..raster = s.raster)
+                .map((s) => s.props.copyProps()..raster = s.raster)
                 .toList(),
             activeIndex: f.activeIndex))
         .toList();
-    doc.frameIndex = e.frameIndex;
-    for (final f in doc.frames) {
-      for (final l in f.layers) {
-        final saved = e.pixels[l.id];
+    doc.frameIndex = e.frameIndex.clamp(0, doc.frames.length - 1);
+    for (var fi = 0; fi < doc.frames.length; fi++) {
+      for (final l in doc.frames[fi].layers) {
+        final key = _key(fi, l.id);
+        final saved = e.pixels[key] ?? e.pixels[l.id];
         if (saved != null) {
-          l.raster.bytes.setAll(0, saved);
-          l.bump();
+          if (l.raster.bytes.length != saved.length ||
+              l.raster.width != e.width ||
+              l.raster.height != e.height) {
+            l.raster =
+                Raster.fromBytes(e.width, e.height, Uint8List.fromList(saved));
+          } else {
+            l.raster.bytes.setAll(0, saved);
+          }
+        } else {
+          final reg = e.regions[key] ?? e.regions[l.id];
+          if (reg != null) _applyRegion(l.raster, reg);
         }
+        // Always bump version monotonically so CanvasView/LayersPanel refresh
+        // for both pixel and structural (visibility/opacity/blend/order) restores.
+        l.bump();
       }
     }
+    doc.touch();
   }
 
   UndoEntry? undo(PaintDocument doc) {
     if (_undo.isEmpty) return null;
-    final current = capture(doc);
     final e = _undo.removeLast();
+    final current = _captureCounterpart(doc, e);
     _used -= e.byteSize;
     restore(doc, e);
     _redo.add(current);
@@ -170,8 +378,8 @@ class UndoStack {
 
   UndoEntry? redo(PaintDocument doc) {
     if (_redo.isEmpty) return null;
-    final current = capture(doc);
     final e = _redo.removeLast();
+    final current = _captureCounterpart(doc, e);
     restore(doc, e);
     _undo.add(current);
     _used += current.byteSize;

@@ -4,6 +4,7 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 import '../../state/editor_controller.dart';
+import '../dialogs/crop_resize_dialog.dart';
 import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
@@ -56,31 +57,35 @@ class IbisChip extends StatelessWidget {
     final fg = selected
         ? t.onAccent
         : bestOn(blended).withValues(alpha: enabled ? 1 : 0.35);
+    final canTap = enabled && onTap != null;
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: enabled ? onTap : null,
-        child: SizedBox(
-          width: 44,
-          height: 44,
-          child: Center(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 150),
-              width: size,
-              height: size,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: selected ? t.accent : t.chip,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.06),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
+      child: MouseRegion(
+        cursor: canTap ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: canTap ? onTap : null,
+          child: SizedBox(
+            width: math.max(44.0, size),
+            height: math.max(44.0, size),
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 150),
+                width: size,
+                height: size,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: selected ? t.accent : t.chip,
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.06),
+                      blurRadius: 8,
+                      offset: const Offset(0, 2),
+                    ),
+                  ],
+                ),
+                child: Icon(icon, size: size * 0.48, color: fg),
               ),
-              child: Icon(icon, size: size * 0.48, color: fg),
             ),
           ),
         ),
@@ -117,12 +122,15 @@ class IbisTopChips extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 4),
-      physics: const BouncingScrollPhysics(),
-      child: Row(
-        children: [
+    final screenW = MediaQuery.sizeOf(context).width;
+    final scroller = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 44),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        physics: const BouncingScrollPhysics(),
+        child: Row(
+          children: [
           IbisChip(
             icon: CupertinoIcons.arrow_counterclockwise,
             tooltip: '${tr(context, 'Undo')} (Ctrl+Z)',
@@ -206,7 +214,17 @@ class IbisTopChips extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
+    if (screenW >= 900) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: scroller,
+        ),
+      );
+    }
+    return scroller;
   }
 }
 
@@ -242,38 +260,57 @@ class IbisBottomBar extends StatelessWidget {
     final mq = MediaQuery.of(context);
     final screenW = mq.size.width;
     final pad = mq.padding;
-    final sidePad = math.max(4.0, math.max(pad.left, pad.right));
-    final availW = math.max(0.0, screenW - 2 * sidePad);
-    // 7 equal-sized touch targets across bottom bar (>=44dp)
-    final itemW = math.min(52.0, math.max(44.0, (availW - 4) / 7));
+    final sidePad = math.max(2.0, math.max(pad.left, pad.right));
+    final maxBarW = screenW >= 900 ? 720.0 : 640.0;
+    final availW = math.max(0.0, math.min(maxBarW, screenW - 2 * sidePad));
+    const itemCount = 8;
+    // 8 equal-sized touch targets across bottom bar (>=44dp)
+    final itemW = math.min(52.0, math.max(44.0, (availW - 4) / itemCount));
     final circleSize = math.min(38.0, itemW - 6);
 
-    Widget btn(IconData icon, String tip, VoidCallback onTap, {bool active = false}) => Tooltip(
-      message: tip,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: SizedBox(
-          width: itemW,
-          height: 52,
-          child: Center(
-            child: Container(
-              width: circleSize,
-              height: circleSize,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: active ? t.accent : Colors.transparent,
-              ),
-              child: Icon(
-                icon,
-                size: math.min(22.0, itemW * 0.52),
-                color: active ? t.onAccent : t.onBar,
+    Widget wrapInteractive({
+      required String tooltip,
+      required VoidCallback onTap,
+      VoidCallback? onLongPress,
+      required Widget child,
+    }) =>
+        Tooltip(
+          message: tooltip,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              onLongPress: onLongPress,
+              child: child,
+            ),
+          ),
+        );
+
+    Widget btn(IconData icon, String tip, VoidCallback onTap, {bool active = false}) =>
+        wrapInteractive(
+          tooltip: tip,
+          onTap: onTap,
+          child: SizedBox(
+            width: itemW,
+            height: 52,
+            child: Center(
+              child: Container(
+                width: circleSize,
+                height: circleSize,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  color: active ? t.accent : Colors.transparent,
+                ),
+                child: Icon(
+                  icon,
+                  size: math.min(22.0, itemW * 0.52),
+                  color: active ? t.onAccent : t.onBar,
+                ),
               ),
             ),
           ),
-        ),
-      ),
-    );
+        );
 
     return Container(
       color: t.bar,
@@ -284,182 +321,178 @@ class IbisBottomBar extends StatelessWidget {
       ),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
+          constraints: BoxConstraints(maxWidth: maxBarW),
           child: FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.center,
             child: SizedBox(
-              width: math.max(math.min(640.0, availW), itemW * 7 + 4),
+              width: math.max(availW, itemW * itemCount + 4),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: [
-              // 1. Tool Picker Button (shows active tool)
-              btn(cur.$2, cur.$3, onTool),
+                  // 1. Tool Picker Button (shows active tool)
+                  btn(cur.$2, cur.$3, onTool),
 
-              // 2. Brush / Eraser Quick Toggle Switch (like ibis Paint)
-              Tooltip(
-                message: c.tool == ToolType.eraser
-                    ? tr(context, 'Switch to Brush')
-                    : tr(context, 'Switch to Eraser'),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () {
-                    if (c.tool == ToolType.eraser) {
-                      c.setTool(ToolType.brush);
-                    } else {
-                      c.setTool(ToolType.eraser);
-                    }
-                  },
-                  child: SizedBox(
-                    width: itemW,
-                    height: 52,
-                    child: Center(
-                      child: Container(
-                        width: circleSize,
-                        height: circleSize,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(10),
-                          color: c.tool == ToolType.eraser
-                              ? t.accent.withValues(alpha: 0.25)
-                              : t.well,
-                          border: Border.all(
+                  // 2. Brush / Eraser Quick Toggle Switch (like ibis Paint)
+                  wrapInteractive(
+                    tooltip: c.tool == ToolType.eraser
+                        ? tr(context, 'Switch to Brush')
+                        : tr(context, 'Switch to Eraser'),
+                    onTap: () {
+                      if (c.tool == ToolType.eraser) {
+                        c.setTool(ToolType.brush);
+                      } else {
+                        c.setTool(ToolType.eraser);
+                      }
+                    },
+                    child: SizedBox(
+                      width: itemW,
+                      height: 52,
+                      child: Center(
+                        child: Container(
+                          width: circleSize,
+                          height: circleSize,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(10),
                             color: c.tool == ToolType.eraser
-                                ? t.accent
-                                : Colors.transparent,
-                            width: 1.5,
-                          ),
-                        ),
-                        child: Icon(
-                          c.tool == ToolType.eraser
-                              ? Icons.cleaning_services_rounded
-                              : CupertinoIcons.paintbrush_fill,
-                          size: math.min(20.0, itemW * 0.48),
-                          color: c.tool == ToolType.eraser ? t.accent : t.onBar,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              // 3. Brush Size / Tip selector
-              Tooltip(
-                message: tr(context, 'Brushes'),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onBrush,
-                  child: SizedBox(
-                    width: itemW,
-                    height: 52,
-                    child: Center(
-                      child: Container(
-                        width: circleSize,
-                        height: circleSize,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: t.pill,
-                          border: Border.all(
-                            color: t.panelBorder.withValues(alpha: 0.5),
-                            width: 1,
-                          ),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          fmtBrushSize(c.brushSize),
-                          style: Px.body(
-                            context,
-                            math.max(9.0, circleSize * 0.32),
-                            weight: FontWeight.w700,
-                            color: t.pillText,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              // 4. BIG PROMINENT COLOR WELL (ibis style: centered, bright, unmistakable)
-              Tooltip(
-                message: tr(context, 'Color'),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onColor,
-                  child: SizedBox(
-                    width: itemW + 4,
-                    height: 52,
-                    child: Center(
-                      child: Container(
-                        width: circleSize + 2,
-                        height: circleSize + 2,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: Colors.white,
-                            width: 2.0,
-                          ),
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.25),
-                              blurRadius: 4,
-                              offset: const Offset(0, 1),
+                                ? t.accent.withValues(alpha: 0.25)
+                                : t.well,
+                            border: Border.all(
+                              color: c.tool == ToolType.eraser
+                                  ? t.accent
+                                  : Colors.transparent,
+                              width: 1.5,
                             ),
-                          ],
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: ColoredBox(
-                          color: c.color,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              // 5. Hide controls / Quick collapse
-              btn(CupertinoIcons.chevron_down, tr(context, 'Hide controls'), onHide),
-
-              // 6. Layers Button (shows layer count inside square icon, exactly like ibis)
-              Tooltip(
-                message: tr(context, 'Layers'),
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: onLayers,
-                  child: SizedBox(
-                    width: itemW,
-                    height: 52,
-                    child: Center(
-                      child: Container(
-                        width: circleSize,
-                        height: circleSize,
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(8),
-                          color: t.well,
-                          border: Border.all(
-                            color: t.panelBorder,
-                            width: 1.2,
                           ),
-                        ),
-                        alignment: Alignment.center,
-                        child: Text(
-                          '${c.doc.layers.length}',
-                          style: Px.body(
-                            context,
-                            math.max(11.0, circleSize * 0.38),
-                            weight: FontWeight.w800,
-                            color: t.onBar,
+                          child: Icon(
+                            c.tool == ToolType.eraser
+                                ? Icons.cleaning_services_rounded
+                                : CupertinoIcons.paintbrush_fill,
+                            size: math.min(20.0, itemW * 0.48),
+                            color: c.tool == ToolType.eraser ? t.accent : t.onBar,
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-              ),
 
-              // 7. Back to Gallery
-              btn(CupertinoIcons.arrow_left, tr(context, 'Gallery'), onBack),
-            ],
-          ),
+                  // 3. Brush Size / Tip selector (tap for Brushes, long-press toggles sliders)
+                  wrapInteractive(
+                    tooltip: tr(context, 'Brushes'),
+                    onTap: onBrush,
+                    onLongPress: onSize,
+                    child: SizedBox(
+                      width: itemW,
+                      height: 52,
+                      child: Center(
+                        child: Container(
+                          width: circleSize,
+                          height: circleSize,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: t.pill,
+                            border: Border.all(
+                              color: t.panelBorder.withValues(alpha: 0.5),
+                              width: 1,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            fmtBrushSize(c.brushSize),
+                            style: Px.body(
+                              context,
+                              math.max(9.0, circleSize * 0.32),
+                              weight: FontWeight.w700,
+                              color: t.pillText,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // 4. Size / Opacity Sliders Toggle
+                  btn(
+                    CupertinoIcons.slider_horizontal_below_rectangle,
+                    tr(context, 'Brush size'),
+                    onSize,
+                  ),
+
+                  // 5. BIG PROMINENT COLOR WELL (ibis style: centered, bright, unmistakable)
+                  wrapInteractive(
+                    tooltip: tr(context, 'Color'),
+                    onTap: onColor,
+                    child: SizedBox(
+                      width: itemW + 4,
+                      height: 52,
+                      child: Center(
+                        child: Container(
+                          width: circleSize + 2,
+                          height: circleSize + 2,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: Colors.white,
+                              width: 2.0,
+                            ),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(alpha: 0.25),
+                                blurRadius: 4,
+                                offset: const Offset(0, 1),
+                              ),
+                            ],
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: ColoredBox(
+                            color: c.color,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // 6. Hide controls / Quick collapse
+                  btn(CupertinoIcons.chevron_down, tr(context, 'Hide controls'), onHide),
+
+                  // 7. Layers Button (shows layer count inside square icon, exactly like ibis)
+                  wrapInteractive(
+                    tooltip: tr(context, 'Layers'),
+                    onTap: onLayers,
+                    child: SizedBox(
+                      width: itemW,
+                      height: 52,
+                      child: Center(
+                        child: Container(
+                          width: circleSize,
+                          height: circleSize,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(8),
+                            color: t.well,
+                            border: Border.all(
+                              color: t.panelBorder,
+                              width: 1.2,
+                            ),
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '${c.doc.layers.length}',
+                            style: Px.body(
+                              context,
+                              math.max(11.0, circleSize * 0.38),
+                              weight: FontWeight.w800,
+                              color: t.onBar,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // 8. Back to Gallery
+                  btn(CupertinoIcons.arrow_left, tr(context, 'Gallery'), onBack),
+                ],
+              ),
             ),
           ),
         ),
@@ -486,7 +519,8 @@ class IbisSliderRows extends StatelessWidget {
     final t = Px.of(context);
     final fg = bestOn(t.canvasBg);
     final size = c.brushSize.toDouble();
-    return Padding(
+    final screenW = MediaQuery.sizeOf(context).width;
+    final rows = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 10),
       child: Column(
         mainAxisSize: MainAxisSize.min,
@@ -501,6 +535,7 @@ class IbisSliderRows extends StatelessWidget {
             min: 1,
             max: _maxSize,
             log: true,
+            label: tr(context, 'Brush size'),
             onChanged: (v) {
               c.brushSize = v;
               c.notify();
@@ -517,6 +552,7 @@ class IbisSliderRows extends StatelessWidget {
             current: c.brushOpacity,
             min: 0,
             max: 1,
+            label: tr(context, 'Opacity'),
             onChanged: (v) {
               c.brushOpacity = v.clamp(0.0, 1.0);
               c.notify();
@@ -525,6 +561,15 @@ class IbisSliderRows extends StatelessWidget {
         ],
       ),
     );
+    if (screenW >= 900) {
+      return Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 720),
+          child: rows,
+        ),
+      );
+    }
+    return rows;
   }
 
   Widget _row(
@@ -536,6 +581,7 @@ class IbisSliderRows extends StatelessWidget {
     required double current,
     required double min,
     required double max,
+    required String label,
     required ValueChanged<double> onChanged,
     bool checker = false,
     bool log = false,
@@ -557,15 +603,21 @@ class IbisSliderRows extends StatelessWidget {
                 style: Px.body(context, 14, weight: FontWeight.w600, color: fg)),
           ),
           const SizedBox(width: 4),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => nudge(-step),
-            child: SizedBox(
-              width: 44,
-              height: 44,
-              child: Center(
-                child: PxRoundButton(
-                    icon: CupertinoIcons.minus, size: 34, onTap: () => nudge(-step)),
+          Tooltip(
+            message: '$label -',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => nudge(-step),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: PxRoundButton(
+                        icon: CupertinoIcons.minus, size: 34, onTap: () => nudge(-step)),
+                  ),
+                ),
               ),
             ),
           ),
@@ -578,27 +630,36 @@ class IbisSliderRows extends StatelessWidget {
                 onChanged(log ? _tToSize(frac) : min + frac * (max - min));
               }
 
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanDown: (d) => set(d.localPosition),
-                onPanUpdate: (d) => set(d.localPosition),
-                child: CustomPaint(
-                  size: Size(w, 44),
-                  painter: PxTrackPainter(f, t, checker: checker),
+              return MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onPanDown: (d) => set(d.localPosition),
+                  onPanUpdate: (d) => set(d.localPosition),
+                  child: CustomPaint(
+                    size: Size(w, 44),
+                    painter: PxTrackPainter(f, t, checker: checker),
+                  ),
                 ),
               );
             }),
           ),
           const SizedBox(width: 4),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => nudge(step),
-            child: SizedBox(
-              width: 44,
-              height: 44,
-              child: Center(
-                child: PxRoundButton(
-                    icon: CupertinoIcons.plus, size: 34, onTap: () => nudge(step)),
+          Tooltip(
+            message: '$label +',
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => nudge(step),
+                child: SizedBox(
+                  width: 44,
+                  height: 44,
+                  child: Center(
+                    child: PxRoundButton(
+                        icon: CupertinoIcons.plus, size: 34, onTap: () => nudge(step)),
+                  ),
+                ),
               ),
             ),
           ),
@@ -629,38 +690,44 @@ class IbisToolPicker extends StatelessWidget {
       padding: const EdgeInsets.all(4),
       children: [
         for (final (tool, icon, label) in toolSpecs(context))
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              c.setTool(tool);
-              onPick();
-            },
-            child: Container(
-              decoration: BoxDecoration(
-                color: c.tool == tool
-                    ? t.accent.withValues(alpha: 0.16)
-                    : t.well.withValues(alpha: 0.5),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: c.tool == tool
-                      ? t.accent.withValues(alpha: 0.35)
-                      : Colors.transparent,
-                  width: 1.5,
+          Tooltip(
+            message: label,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  c.setTool(tool);
+                  onPick();
+                },
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: c.tool == tool
+                        ? t.accent.withValues(alpha: 0.16)
+                        : t.well.withValues(alpha: 0.5),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: c.tool == tool
+                          ? t.accent.withValues(alpha: 0.35)
+                          : Colors.transparent,
+                      width: 1.5,
+                    ),
+                  ),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(icon,
+                          size: 24, color: c.tool == tool ? t.accent : t.text),
+                      const SizedBox(height: 5),
+                      Text(label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: Px.body(context, 12,
+                              weight: c.tool == tool ? FontWeight.w700 : FontWeight.w500,
+                              color: c.tool == tool ? t.accent : t.text)),
+                    ],
+                  ),
                 ),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(icon,
-                      size: 24, color: c.tool == tool ? t.accent : t.text),
-                  const SizedBox(height: 5),
-                  Text(label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Px.body(context, 12,
-                          weight: c.tool == tool ? FontWeight.w700 : FontWeight.w500,
-                          color: c.tool == tool ? t.accent : t.text)),
-                ],
               ),
             ),
           ),
@@ -669,37 +736,219 @@ class IbisToolPicker extends StatelessWidget {
   }
 }
 
-/// Rename the document (tap the title in the more menu).
+/// Rename the document (tap the title in the more menu or top bar).
 Future<void> showRenameDialog(BuildContext context, EditorController c) async {
   final controller = TextEditingController(text: c.doc.name);
-  await showPxDialog(
+  try {
+    await showPxDialog<void>(
+      context,
+      Builder(
+        builder: (dialogCtx) {
+          final t = Px.of(dialogCtx);
+          void submit() {
+            final name = controller.text.trim();
+            if (name.isNotEmpty) c.doc.name = name;
+            c.notify();
+            Navigator.pop(dialogCtx);
+          }
+
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr(dialogCtx, 'Rename'),
+                      style: Px.display(dialogCtx, 20),
+                    ),
+                  ),
+                  Tooltip(
+                    message: tr(dialogCtx, 'Close'),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.pop(dialogCtx),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Icon(
+                            CupertinoIcons.xmark,
+                            size: 18,
+                            color: t.muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              PxField(
+                controller: controller,
+                autofocus: true,
+                onSubmitted: (_) => submit(),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.end,
+                children: [
+                  PxPill(
+                    label: tr(dialogCtx, 'Cancel'),
+                    filled: false,
+                    onTap: () => Navigator.pop(dialogCtx),
+                  ),
+                  const SizedBox(width: 8),
+                  PxPill(
+                    label: tr(dialogCtx, 'Save'),
+                    onTap: submit,
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  } finally {
+    controller.dispose();
+  }
+}
+
+/// Shows the keyboard shortcuts / quick help dialog.
+Future<void> showShortcutsDialog(BuildContext context) {
+  return showPxDialog<void>(
     context,
-    Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(tr(context, 'Rename'), style: Px.display(context, 20)),
-        const SizedBox(height: 12),
-        PxField(controller: controller, autofocus: true),
-        const SizedBox(height: 16),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: [
-            PxPill(
-              label: tr(context, 'Save'),
-              onTap: () {
-                final name = controller.text.trim();
-                if (name.isNotEmpty) c.doc.name = name;
-                c.notify();
-                Navigator.pop(context);
-              },
-            ),
-          ],
-        ),
-      ],
+    Builder(
+      builder: (dialogCtx) {
+        final t = Px.of(dialogCtx);
+        final rows = <(String, String)>[
+          ('B', tr(dialogCtx, 'Brush')),
+          ('S', tr(dialogCtx, 'Smudge')),
+          ('E', tr(dialogCtx, 'Eraser')),
+          ('G', tr(dialogCtx, 'Fill')),
+          ('I', tr(dialogCtx, 'Eyedropper')),
+          ('M', tr(dialogCtx, 'Selection')),
+          ('V', tr(dialogCtx, 'Move')),
+          ('T', tr(dialogCtx, 'Text')),
+          ('Ctrl+T', tr(dialogCtx, 'Transform')),
+          ('R', tr(dialogCtx, 'Shapes')),
+          ('H', tr(dialogCtx, 'Hand')),
+          ('Space', tr(dialogCtx, 'Hold to pan')),
+          ('[ / ]', tr(dialogCtx, 'Brush size')),
+          ('Ctrl+Z', tr(dialogCtx, 'Undo')),
+          ('Ctrl+Y / Ctrl+Shift+Z', tr(dialogCtx, 'Redo')),
+          ('Ctrl+S', tr(dialogCtx, 'Save')),
+          ('Ctrl+E', tr(dialogCtx, 'Export')),
+          ('Ctrl+I', tr(dialogCtx, 'Import image')),
+          ('+ / -', tr(dialogCtx, 'Zoom in / out')),
+          ('0', tr(dialogCtx, 'Fit to screen')),
+          ('Esc', tr(dialogCtx, 'Close')),
+        ];
+        final maxH = math.min(520.0, MediaQuery.sizeOf(dialogCtx).height * 0.72);
+        return ConstrainedBox(
+          constraints: BoxConstraints(maxHeight: maxH),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      tr(dialogCtx, 'Keyboard Shortcuts'),
+                      style: Px.display(dialogCtx, 20),
+                    ),
+                  ),
+                  Tooltip(
+                    message: tr(dialogCtx, 'Close'),
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () => Navigator.pop(dialogCtx),
+                        child: SizedBox(
+                          width: 44,
+                          height: 44,
+                          child: Icon(
+                            CupertinoIcons.xmark,
+                            size: 18,
+                            color: t.muted,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    children: [
+                      for (final r in rows)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              Flexible(
+                                flex: 4,
+                                fit: FlexFit.tight,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: t.well,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      r.$1,
+                                      style: Px.body(
+                                        dialogCtx,
+                                        12,
+                                        weight: FontWeight.w600,
+                                        color: t.text,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Flexible(
+                                flex: 5,
+                                fit: FlexFit.tight,
+                                child: Text(
+                                  r.$2,
+                                  style: Px.body(dialogCtx, 14, color: t.text),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: PxPill(
+                  label: tr(dialogCtx, 'Close'),
+                  onTap: () => Navigator.pop(dialogCtx),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     ),
   );
-  controller.dispose();
 }
 
 /// The overflow menu behind the top-row "more" chip.
@@ -715,66 +964,122 @@ Future<void> showEditorMoreMenu(
     context,
     Material(
       type: MaterialType.transparency,
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _item(context, CupertinoIcons.pencil,
-                tr(context, 'Rename'), () {
-              Navigator.pop(context);
-              showRenameDialog(context, c);
-            }),
-            _item(context, CupertinoIcons.arrow_up_left_arrow_down_right, tr(context, 'Fit'), () {
-              Navigator.pop(context);
-              c.fitView();
-            }),
-            _item(context, CupertinoIcons.zoom_in, tr(context, 'Zoom in'), () {
-              Navigator.pop(context);
-              c.zoomBy(1.2);
-            }),
-            _item(context, CupertinoIcons.zoom_out, tr(context, 'Zoom out'), () {
-              Navigator.pop(context);
-              c.zoomBy(1 / 1.2);
-            }),
-            _item(context, CupertinoIcons.rotate_right,
-                tr(context, 'Rotate view'), () {
-              Navigator.pop(context);
-              c.rotation = (c.rotation + 15) % 360;
-              c.notify();
-            }),
-            _item(context, CupertinoIcons.arrow_left_right, tr(context, 'Mirror view'), () {
-              Navigator.pop(context);
-              c.mirror = !c.mirror;
-              c.notify();
-            }),
-            _item(context, CupertinoIcons.grid, tr(context, 'Grid'), () {
-              Navigator.pop(context);
-              c.grid = !c.grid;
-              c.notify();
-            }),
-            _item(context, CupertinoIcons.photo_on_rectangle, tr(context, 'Import image'), () {
-              Navigator.pop(context);
-              onImport();
-            }),
-            _item(context, CupertinoIcons.share, tr(context, 'Export'), () {
-              Navigator.pop(context);
-              onExport();
-            }),
-            _item(context, CupertinoIcons.film, tr(context, 'Animation'), () {
-              Navigator.pop(context);
-              onAnimation();
-            }),
-            _item(context, CupertinoIcons.floppy_disk, tr(context, 'Save'), () {
-              Navigator.pop(context);
-              c.saveNow();
-              c.toast(tr(context, 'Saved'));
-            }),
-            _item(context, CupertinoIcons.gear_alt, tr(context, 'Settings'), () {
-              Navigator.pop(context);
-              onSettings();
-            }),
-          ],
-        ),
+      child: Builder(
+        builder: (sheetCtx) {
+          final maxH = MediaQuery.sizeOf(sheetCtx).height * 0.78;
+          return ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxH),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _item(sheetCtx, CupertinoIcons.pencil,
+                            tr(sheetCtx, 'Rename'), () {
+                          Navigator.pop(sheetCtx);
+                          showRenameDialog(context, c);
+                        }),
+                        _item(sheetCtx, CupertinoIcons.crop,
+                            tr(sheetCtx, 'Crop & Resize'), () async {
+                          Navigator.pop(sheetCtx);
+                          if (!context.mounted) return;
+                          final res = await showCropResizeDialog(context, c);
+                          if (res != null) {
+                            c.resizeCanvas(
+                              res.width,
+                              res.height,
+                              resample: res.resample,
+                              align: res.align,
+                            );
+                          }
+                        }),
+                        _item(
+                            sheetCtx,
+                            CupertinoIcons.arrow_up_left_arrow_down_right,
+                            tr(sheetCtx, 'Fit'), () {
+                          Navigator.pop(sheetCtx);
+                          c.fitView();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.zoom_in,
+                            tr(sheetCtx, 'Zoom in'), () {
+                          Navigator.pop(sheetCtx);
+                          c.zoomBy(1.2);
+                        }),
+                        _item(sheetCtx, CupertinoIcons.zoom_out,
+                            tr(sheetCtx, 'Zoom out'), () {
+                          Navigator.pop(sheetCtx);
+                          c.zoomBy(1 / 1.2);
+                        }),
+                        _item(sheetCtx, CupertinoIcons.rotate_right,
+                            tr(sheetCtx, 'Rotate view'), () {
+                          Navigator.pop(sheetCtx);
+                          c.rotation = (c.rotation + 15) % 360;
+                          c.notify();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.arrow_left_right,
+                            tr(sheetCtx, 'Mirror view'), () {
+                          Navigator.pop(sheetCtx);
+                          c.mirror = !c.mirror;
+                          c.notify();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.grid,
+                            tr(sheetCtx, 'Grid'), () {
+                          Navigator.pop(sheetCtx);
+                          c.grid = !c.grid;
+                          c.notify();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.photo_on_rectangle,
+                            tr(sheetCtx, 'Import image'), () {
+                          Navigator.pop(sheetCtx);
+                          onImport();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.share,
+                            tr(sheetCtx, 'Export'), () {
+                          Navigator.pop(sheetCtx);
+                          onExport();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.film,
+                            tr(sheetCtx, 'Animation'), () {
+                          Navigator.pop(sheetCtx);
+                          onAnimation();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.floppy_disk,
+                            tr(sheetCtx, 'Save'), () {
+                          Navigator.pop(sheetCtx);
+                          c.saveNow();
+                          c.toast(tr(sheetCtx, 'Saved'));
+                        }),
+                        _item(sheetCtx, CupertinoIcons.keyboard,
+                            tr(sheetCtx, 'Keyboard Shortcuts'), () {
+                          Navigator.pop(sheetCtx);
+                          if (!context.mounted) return;
+                          showShortcutsDialog(context);
+                        }),
+                        _item(sheetCtx, CupertinoIcons.gear_alt,
+                            tr(sheetCtx, 'Settings'), () {
+                          Navigator.pop(sheetCtx);
+                          onSettings();
+                        }),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: PxPill(
+                    label: tr(sheetCtx, 'Close'),
+                    filled: false,
+                    onTap: () => Navigator.pop(sheetCtx),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     ),
   );
@@ -783,10 +1088,13 @@ Future<void> showEditorMoreMenu(
 Widget _item(
     BuildContext context, IconData icon, String label, VoidCallback onTap) {
   final t = Px.of(context);
-  return ListTile(
-    leading: Icon(icon, color: t.text, size: 20),
-    title: Text(label, style: Px.body(context, 14)),
-    onTap: onTap,
-    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+  return MouseRegion(
+    cursor: SystemMouseCursors.click,
+    child: ListTile(
+      leading: Icon(icon, color: t.text, size: 20),
+      title: Text(label, style: Px.body(context, 14)),
+      onTap: onTap,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    ),
   );
 }

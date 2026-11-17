@@ -64,7 +64,8 @@ final Map<String, DabSprite> _spriteCache = {};
 /// hardware-instanced drawAtlas GPU rendering.
 DabSprite getSprite(BrushDef b, [double sizePx = 128]) {
   const n = 128;
-  final key = '${b.id}_${b.tip.name}_${b.hardness}_${b.aspect}_${b.texture}_${b.edgeDarken}';
+  final key =
+      '${b.id}_${b.tip.name}_${b.hardness}_${b.aspect}_${b.texture}_${b.textureScale}_${b.edgeDarken}';
   final cached = _spriteCache[key];
   if (cached != null) return cached;
   final alpha = Uint8List(n * n);
@@ -115,6 +116,9 @@ DabSprite getSprite(BrushDef b, [double sizePx = 128]) {
   final sprite = DabSprite(n, alpha);
   // Pre-trigger image decoding immediately
   sprite.image();
+  if (_spriteCache.length >= 256) {
+    _spriteCache.remove(_spriteCache.keys.first);
+  }
   _spriteCache[key] = sprite;
   return sprite;
 }
@@ -212,7 +216,10 @@ List<Dab> generateDabs(
     cum[i] = cum[i - 1] + math.sqrt(dx * dx + dy * dy);
   }
   final total = sampled.isEmpty ? 0.0 : cum.last;
-  final fading = total > 0 && (fadeInPx > 0 || fadeOutPx > 0);
+  // Never fade out an ultra-short tap where only <= 2 points exist and both ends fade.
+  final fading = total > 0 &&
+      (fadeInPx > 0 || fadeOutPx > 0) &&
+      !(sampled.length <= 2 && fadeInPx > 0 && fadeOutPx > 0);
   final cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
   final hsv = brush.colorJitter > 0 ? ColorX.rgbToHsv(cr, cg, cb) : null;
   final sprite = getSprite(brush);
@@ -224,7 +231,7 @@ List<Dab> generateDabs(
     if (fading) {
       if (fadeInPx > 0) f = math.min(f, cum[i] / fadeInPx);
       if (fadeOutPx > 0) f = math.min(f, (total - cum[i]) / fadeOutPx);
-      f = f.clamp(0.0, 1.0).toDouble();
+      f = _smooth(f);
     }
     dabs.add(_buildDab(
       p: p,
@@ -284,8 +291,8 @@ class StrokeDabStream {
   final List<double>? _hsv;
   final DabSprite _sprite;
 
-  final List<StrokePoint> _pts = [];
   final List<Dab> _dabs = [];
+  bool _hasFirstPt = false;
   double _carryDist = 0.0;
   double _cumDist = 0.0;
   StrokePoint? _prevInputPt;
@@ -298,7 +305,7 @@ class StrokeDabStream {
   List<Dab> get dabs => _dabs;
 
   void reset() {
-    _pts.clear();
+    _hasFirstPt = false;
     _dabs.clear();
     _carryDist = 0.0;
     _cumDist = 0.0;
@@ -311,8 +318,8 @@ class StrokeDabStream {
   }
 
   void addPoint(StrokePoint p) {
-    _pts.add(p);
-    if (_pts.length == 1) {
+    if (!_hasFirstPt) {
+      _hasFirstPt = true;
       _prevInputPt = p;
       _carryDist = 0.0;
       _emit(p);
@@ -359,7 +366,7 @@ class StrokeDabStream {
     }
     final applyFade = fadeInPx > 0 && _dabIndex > 0 && _cumDist > 0;
     final fadeFactor =
-        applyFade ? (_cumDist / fadeInPx).clamp(0.0, 1.0).toDouble() : 1.0;
+        applyFade ? _smooth(_cumDist / fadeInPx) : 1.0;
     final dab = _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
@@ -393,7 +400,7 @@ class StrokeDabStream {
                 (p.y - _prevResampledPt!.y) * (p.y - _prevResampledPt!.y));
     final applyFade = fadeInPx > 0 && _dabIndex > 0 && dist > 0;
     final fadeFactor =
-        applyFade ? (dist / fadeInPx).clamp(0.0, 1.0).toDouble() : 1.0;
+        applyFade ? _smooth(dist / fadeInPx) : 1.0;
     return _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
@@ -412,6 +419,123 @@ class StrokeDabStream {
       fadeFactor: fadeFactor,
       applyFade: applyFade,
     );
+  }
+}
+
+Uint8List _blurSrcScratch = Uint8List(0);
+Uint8List _blurTmpScratch = Uint8List(0);
+
+@pragma('vm:prefer-inline')
+int _effectiveSa(
+  int spriteA,
+  int opFixed,
+  Uint8List? maskBytes,
+  int mi,
+) {
+  var sa = opFixed == 65536
+      ? spriteA
+      : (spriteA * opFixed + 32768) >> 16;
+  if (sa == 0) return 0;
+  if (maskBytes != null) {
+    final ma = maskBytes[mi];
+    if (ma == 0) return 0;
+    final t = sa * ma + 128;
+    sa = (t + (t >> 8)) >> 8;
+    if (sa == 0) return 0;
+  }
+  return sa;
+}
+
+@pragma('vm:prefer-inline')
+void _blendFastPixel(
+  Uint8List dstBytes,
+  int di,
+  int spriteA,
+  int opFixed,
+  Uint8List? maskBytes,
+  int mi,
+  bool alphaLock,
+  bool erase,
+  int sr,
+  int sg,
+  int sb,
+) {
+  final sa = _effectiveSa(spriteA, opFixed, maskBytes, mi);
+  if (sa == 0) return;
+  if (erase) {
+    if (alphaLock) return;
+    final da = dstBytes[di + 3];
+    if (da == 0) return;
+    if (sa == 255) {
+      dstBytes[di] = 0;
+      dstBytes[di + 1] = 0;
+      dstBytes[di + 2] = 0;
+      dstBytes[di + 3] = 0;
+    } else {
+      // Exact floor of (da * (255 - sa)) / 255 prevents rounding stalls on low alpha.
+      final prod = da * (255 - sa);
+      final newA = (prod + 1 + ((prod + 1) >> 8)) >> 8;
+      if (newA == 0) {
+        dstBytes[di] = 0;
+        dstBytes[di + 1] = 0;
+        dstBytes[di + 2] = 0;
+        dstBytes[di + 3] = 0;
+      } else {
+        dstBytes[di + 3] = newA;
+      }
+    }
+    return;
+  }
+  if (alphaLock) {
+    final da = dstBytes[di + 3];
+    if (da == 0) return;
+    if (sa == 255) {
+      dstBytes[di] = sr;
+      dstBytes[di + 1] = sg;
+      dstBytes[di + 2] = sb;
+    } else {
+      final invSa = 255 - sa;
+      final t0 = sr * sa + dstBytes[di] * invSa + 128;
+      final t1 = sg * sa + dstBytes[di + 1] * invSa + 128;
+      final t2 = sb * sa + dstBytes[di + 2] * invSa + 128;
+      dstBytes[di] = (t0 + (t0 >> 8)) >> 8;
+      dstBytes[di + 1] = (t1 + (t1 >> 8)) >> 8;
+      dstBytes[di + 2] = (t2 + (t2 >> 8)) >> 8;
+    }
+    return;
+  }
+  if (sa == 255) {
+    dstBytes[di] = sr;
+    dstBytes[di + 1] = sg;
+    dstBytes[di + 2] = sb;
+    dstBytes[di + 3] = 255;
+    return;
+  }
+  final da = dstBytes[di + 3];
+  if (da == 0) {
+    dstBytes[di] = sr;
+    dstBytes[di + 1] = sg;
+    dstBytes[di + 2] = sb;
+    dstBytes[di + 3] = sa;
+  } else if (da == 255) {
+    final invSa = 255 - sa;
+    final t0 = sr * sa + dstBytes[di] * invSa + 128;
+    final t1 = sg * sa + dstBytes[di + 1] * invSa + 128;
+    final t2 = sb * sa + dstBytes[di + 2] * invSa + 128;
+    dstBytes[di] = (t0 + (t0 >> 8)) >> 8;
+    dstBytes[di + 1] = (t1 + (t1 >> 8)) >> 8;
+    dstBytes[di + 2] = (t2 + (t2 >> 8)) >> 8;
+  } else {
+    final invSa = 255 - sa;
+    final sa255 = sa * 255;
+    final k = da * invSa;
+    final oa255 = sa255 + k;
+    final halfOa = oa255 >> 1;
+    dstBytes[di] = (sr * sa255 + dstBytes[di] * k + halfOa) ~/ oa255;
+    dstBytes[di + 1] = (sg * sa255 + dstBytes[di + 1] * k + halfOa) ~/ oa255;
+    dstBytes[di + 2] = (sb * sa255 + dstBytes[di + 2] * k + halfOa) ~/ oa255;
+    final ta = oa255 + 128;
+    dstBytes[di + 3] = (ta + (ta >> 8)) >> 8;
   }
 }
 
@@ -454,11 +578,6 @@ Rect stampDabs(
     final y1 = rawY1 > maxYLimit ? maxYLimit : rawY1;
     if (x0 > x1 || y0 > y1) continue;
 
-    if (x0 < minX) minX = x0.toDouble();
-    if (y0 < minY) minY = y0.toDouble();
-    if (x1 > maxX) maxX = x1.toDouble();
-    if (y1 > maxY) maxY = y1.toDouble();
-
     final double cos, sin;
     if (d.angle == 0.0) {
       cos = 1.0;
@@ -470,14 +589,20 @@ Rect stampDabs(
     }
 
     if (isBlur) {
-      _blurDab(layer, d, x0, y0, x1, y1, cos, sin, brush, mask);
+      if (x0 < minX) minX = x0.toDouble();
+      if (y0 < minY) minY = y0.toDouble();
+      if (x1 > maxX) maxX = x1.toDouble();
+      if (y1 > maxY) maxY = y1.toDouble();
+      _blurDab(layer, d, x0, y0, x1, y1, cos, sin, brush, mask, alphaLock);
       continue;
     }
 
     final n = d.sprite.size;
     final halfN = (n - 1) * 0.5;
     final spriteAlpha = d.sprite.alpha;
-    final invHalf = 1.0 / half;
+    // Ensure tiny 1px taps on integer grid boundaries still sample surrounding centers.
+    final sampleHalf = half < 0.75 ? 0.75 : half;
+    final invHalf = 1.0 / sampleHalf;
     final uxStep = cos * invHalf;
     final uyStep = sin * invHalf;
     final vxStep = -sin * invHalf;
@@ -490,23 +615,26 @@ Rect stampDabs(
     var sr = d.r, sg = d.g, sb = d.b;
     if (isSmudge) {
       var sumR = 0.0, sumG = 0.0, sumB = 0.0, sumW = 0.0;
+      var sumSpriteW = 0;
       var sRowU = startRowU, sRowV = startRowV;
       for (var py = y0; py <= y1; py++) {
         var u = sRowU, v = sRowV;
         var di = (py * lw + x0) * 4;
         for (var px = x0; px <= x1; px++, di += 4) {
           if (u >= -1.0 && u <= 1.0 && v >= -1.0 && v <= 1.0) {
-            final sx = ((u + 1.0) * halfN).round();
-            final sy = ((v + 1.0) * halfN).round();
+            final sx = ((u + 1.0) * halfN + 0.5).toInt();
+            final sy = ((v + 1.0) * halfN + 0.5).toInt();
             final spriteA = spriteAlpha[sy * n + sx];
             if (spriteA != 0) {
-              final w = spriteA / 255.0;
-              final a = dstBytes[di + 3] / 255.0;
-              final aw = a * w;
-              sumR += dstBytes[di] * aw;
-              sumG += dstBytes[di + 1] * aw;
-              sumB += dstBytes[di + 2] * aw;
-              sumW += aw;
+              sumSpriteW += spriteA;
+              final da = dstBytes[di + 3];
+              if (da != 0) {
+                final aw = spriteA * da;
+                sumR += dstBytes[di] * aw;
+                sumG += dstBytes[di + 1] * aw;
+                sumB += dstBytes[di + 2] * aw;
+                sumW += aw;
+              }
             }
           }
           u += uxStep;
@@ -517,160 +645,121 @@ Rect stampDabs(
       }
       if (sumW > 0) {
         final pickR = sumR / sumW, pickG = sumG / sumW, pickB = sumB / sumW;
-        double fr, fg, fb;
+        final pickA = sumSpriteW > 0
+            ? (sumW / (sumSpriteW * 255.0)).clamp(0.0, 1.0)
+            : 0.0;
         if (carryA > 0) {
-          fr = carryR + (pickR - carryR) * brush.smudge;
-          fg = carryG + (pickG - carryG) * brush.smudge;
-          fb = carryB + (pickB - carryB) * brush.smudge;
+          final mix = brush.smudge.clamp(0.0, 1.0);
+          final colorMix = mix * pickA;
+          carryR += (pickR - carryR) * colorMix;
+          carryG += (pickG - carryG) * colorMix;
+          carryB += (pickB - carryB) * colorMix;
+          carryA += (pickA - carryA) * mix;
         } else {
-          fr = pickR;
-          fg = pickG;
-          fb = pickB;
+          carryR = pickR;
+          carryG = pickG;
+          carryB = pickB;
+          carryA = pickA;
         }
-        carryR = fr;
-        carryG = fg;
-        carryB = fb;
-        carryA = 1;
-        sr = fr.round().clamp(0, 255);
-        sg = fg.round().clamp(0, 255);
-        sb = fb.round().clamp(0, 255);
-      } else if (carryA == 0) {
+      } else if (carryA <= 0) {
         continue;
       } else {
-        sr = carryR.round().clamp(0, 255);
-        sg = carryG.round().clamp(0, 255);
-        sb = carryB.round().clamp(0, 255);
+        carryA *= (1.0 - brush.smudge).clamp(0.0, 0.92);
+        if (carryA < 1e-3) {
+          carryA = 0.0;
+          continue;
+        }
       }
+      sr = carryR.round().clamp(0, 255);
+      sg = carryG.round().clamp(0, 255);
+      sb = carryB.round().clamp(0, 255);
     }
 
-    final opFixed = (d.opacity * 65536).round().clamp(0, 65536);
+    final dabOpacity =
+        isSmudge ? (d.opacity * carryA).clamp(0.0, 1.0) : d.opacity;
+    final opFixed = (dabOpacity * 65536).round().clamp(0, 65536);
     if (opFixed == 0) continue;
 
-    var rowU = startRowU, rowV = startRowV;
+    if (x0 < minX) minX = x0.toDouble();
+    if (y0 < minY) minY = y0.toDouble();
+    if (x1 > maxX) maxX = x1.toDouble();
+    if (y1 > maxY) maxY = y1.toDouble();
+
     if (isFastNormalOrErase) {
       final erase = brush.erase;
-      for (var py = y0; py <= y1; py++) {
-        var u = rowU, v = rowV;
-        var di = (py * lw + x0) * 4;
-        var mi = maskBytes != null ? (py * maskW + x0) * 4 + 3 : 0;
-        for (var px = x0; px <= x1; px++, di += 4, mi += 4) {
-          if (u >= -1.0 && u <= 1.0 && v >= -1.0 && v <= 1.0) {
-            final sx = ((u + 1.0) * halfN).round();
-            final sy = ((v + 1.0) * halfN).round();
-            final spriteA = spriteAlpha[sy * n + sx];
+      if (d.angle == 0.0) {
+        final rx0 = math.max(x0, (d.x - sampleHalf - 0.5).ceil());
+        final rx1 = math.min(x1, (d.x + sampleHalf - 0.5).floor());
+        final ry0 = math.max(y0, (d.y - sampleHalf - 0.5).ceil());
+        final ry1 = math.min(y1, (d.y + sampleHalf - 0.5).floor());
+        if (rx0 > rx1 || ry0 > ry1) continue;
+        final rowStartU = (rx0 + 0.5 - d.x) * invHalf;
+        var rowV = (ry0 + 0.5 - d.y) * invHalf;
+        for (var py = ry0; py <= ry1; py++, rowV += vyStep) {
+          final syRaw = ((rowV + 1.0) * halfN + 0.5).toInt();
+          final sy = syRaw < 0 ? 0 : (syRaw >= n ? n - 1 : syRaw);
+          final spriteRow = sy * n;
+          var u = rowStartU;
+          var di = (py * lw + rx0) * 4;
+          var mi = maskBytes != null ? (py * maskW + rx0) * 4 + 3 : 0;
+          for (var px = rx0; px <= rx1; px++, di += 4, mi += 4, u += uxStep) {
+            final sxRaw = ((u + 1.0) * halfN + 0.5).toInt();
+            final sx = sxRaw < 0 ? 0 : (sxRaw >= n ? n - 1 : sxRaw);
+            final spriteA = spriteAlpha[spriteRow + sx];
             if (spriteA != 0) {
-              var sa = opFixed == 65536
-                  ? spriteA
-                  : (spriteA * opFixed + 32768) >> 16;
-              if (sa != 0 && maskBytes != null) {
-                final ma = maskBytes[mi];
-                if (ma == 0) {
-                  sa = 0;
-                } else {
-                  final t = sa * ma + 128;
-                  sa = (t + (t >> 8)) >> 8;
-                }
-              }
-              if (sa != 0 && alphaLock) {
-                final la = dstBytes[di + 3];
-                if (la == 0) {
-                  sa = 0;
-                } else {
-                  final t = sa * la + 128;
-                  sa = (t + (t >> 8)) >> 8;
-                }
-              }
-              if (sa != 0) {
-                if (erase) {
-                  final da = dstBytes[di + 3];
-                  if (da != 0) {
-                    if (sa == 255) {
-                      dstBytes[di + 3] = 0;
-                    } else {
-                      final t = da * (255 - sa) + 128;
-                      dstBytes[di + 3] = (t + (t >> 8)) >> 8;
-                    }
-                  }
-                } else if (sa == 255) {
-                  dstBytes[di] = sr;
-                  dstBytes[di + 1] = sg;
-                  dstBytes[di + 2] = sb;
-                  dstBytes[di + 3] = 255;
-                } else {
-                  final da = dstBytes[di + 3];
-                  if (da == 0) {
-                    dstBytes[di] = sr;
-                    dstBytes[di + 1] = sg;
-                    dstBytes[di + 2] = sb;
-                    dstBytes[di + 3] = sa;
-                  } else if (da == 255) {
-                    final invSa = 255 - sa;
-                    final t0 = sr * sa + dstBytes[di] * invSa + 128;
-                    final t1 = sg * sa + dstBytes[di + 1] * invSa + 128;
-                    final t2 = sb * sa + dstBytes[di + 2] * invSa + 128;
-                    dstBytes[di] = (t0 + (t0 >> 8)) >> 8;
-                    dstBytes[di + 1] = (t1 + (t1 >> 8)) >> 8;
-                    dstBytes[di + 2] = (t2 + (t2 >> 8)) >> 8;
-                  } else {
-                    final invSa = 255 - sa;
-                    final sa255 = sa * 255;
-                    final k = da * invSa;
-                    final oa255 = sa255 + k;
-                    final halfOa = oa255 >> 1;
-                    dstBytes[di] =
-                        (sr * sa255 + dstBytes[di] * k + halfOa) ~/ oa255;
-                    dstBytes[di + 1] =
-                        (sg * sa255 + dstBytes[di + 1] * k + halfOa) ~/ oa255;
-                    dstBytes[di + 2] =
-                        (sb * sa255 + dstBytes[di + 2] * k + halfOa) ~/ oa255;
-                    final ta = oa255 + 128;
-                    dstBytes[di + 3] = (ta + (ta >> 8)) >> 8;
-                  }
-                }
-              }
+              _blendFastPixel(dstBytes, di, spriteA, opFixed, maskBytes, mi,
+                  alphaLock, erase, sr, sg, sb);
             }
           }
-          u += uxStep;
-          v += vxStep;
         }
-        rowU += uyStep;
-        rowV += vyStep;
+      } else {
+        var rowU = startRowU, rowV = startRowV;
+        for (var py = y0; py <= y1; py++) {
+          var u = rowU, v = rowV;
+          var di = (py * lw + x0) * 4;
+          var mi = maskBytes != null ? (py * maskW + x0) * 4 + 3 : 0;
+          for (var px = x0; px <= x1; px++, di += 4, mi += 4) {
+            if (u >= -1.0 && u <= 1.0 && v >= -1.0 && v <= 1.0) {
+              final sx = ((u + 1.0) * halfN + 0.5).toInt();
+              final sy = ((v + 1.0) * halfN + 0.5).toInt();
+              final spriteA = spriteAlpha[sy * n + sx];
+              if (spriteA != 0) {
+                _blendFastPixel(dstBytes, di, spriteA, opFixed, maskBytes, mi,
+                    alphaLock, erase, sr, sg, sb);
+              }
+            }
+            u += uxStep;
+            v += vxStep;
+          }
+          rowU += uyStep;
+          rowV += vyStep;
+        }
       }
     } else {
       final mode = brush.blend;
+      var rowU = startRowU, rowV = startRowV;
       for (var py = y0; py <= y1; py++) {
         var u = rowU, v = rowV;
         var di = (py * lw + x0) * 4;
         var mi = maskBytes != null ? (py * maskW + x0) * 4 + 3 : 0;
         for (var px = x0; px <= x1; px++, di += 4, mi += 4) {
           if (u >= -1.0 && u <= 1.0 && v >= -1.0 && v <= 1.0) {
-            final sx = ((u + 1.0) * halfN).round();
-            final sy = ((v + 1.0) * halfN).round();
+            final sx = ((u + 1.0) * halfN + 0.5).toInt();
+            final sy = ((v + 1.0) * halfN + 0.5).toInt();
             final spriteA = spriteAlpha[sy * n + sx];
             if (spriteA != 0) {
-              var sa = opFixed == 65536
-                  ? spriteA
-                  : (spriteA * opFixed + 32768) >> 16;
-              if (sa != 0 && maskBytes != null) {
-                final ma = maskBytes[mi];
-                if (ma == 0) {
-                  sa = 0;
-                } else {
-                  final t = sa * ma + 128;
-                  sa = (t + (t >> 8)) >> 8;
-                }
-              }
-              if (sa != 0 && alphaLock) {
-                final la = dstBytes[di + 3];
-                if (la == 0) {
-                  sa = 0;
-                } else {
-                  final t = sa * la + 128;
-                  sa = (t + (t >> 8)) >> 8;
-                }
-              }
+              final sa = _effectiveSa(spriteA, opFixed, maskBytes, mi);
               if (sa != 0) {
-                layer.blendPixelMode(px, py, sr, sg, sb, sa, mode);
+                if (alphaLock) {
+                  final da = dstBytes[di + 3];
+                  if (da != 0) {
+                    dstBytes[di + 3] = 255;
+                    layer.blendPixelMode(px, py, sr, sg, sb, sa, mode);
+                    dstBytes[di + 3] = da;
+                  }
+                } else {
+                  layer.blendPixelMode(px, py, sr, sg, sb, sa, mode);
+                }
               }
             }
           }
@@ -686,77 +775,155 @@ Rect stampDabs(
   return Rect.fromLTRB(minX, minY, maxX, maxY);
 }
 
-double _sampleAlpha(Dab d, int px, int py, double cos, double sin, int n) {
-  final dx = px + 0.5 - d.x, dy = py + 0.5 - d.y;
-  final half = d.size / 2;
-  final u = (dx * cos + dy * sin) / half;
-  final v = (-dx * sin + dy * cos) / half;
-  if (u < -1 || u > 1 || v < -1 || v > 1) return 0;
-  final sx = ((u + 1) / 2 * (n - 1)).round();
-  final sy = ((v + 1) / 2 * (n - 1)).round();
-  return d.sprite.alpha[sy * n + sx] / 255;
-}
-
 void _blurDab(Raster layer, Dab d, int x0, int y0, int x1, int y1, double cos,
-    double sin, BrushDef brush, Raster? mask) {
+    double sin, BrushDef brush, Raster? mask, bool alphaLock) {
   final w = x1 - x0 + 1, h = y1 - y0 + 1;
   if (w <= 2 || h <= 2) return;
   final radius = math.max(1, (d.size * 0.12 * brush.blurAmount).round());
-  final src = Uint8List(w * h * 4);
+  final needed = w * h * 4;
+  if (_blurSrcScratch.length < needed) _blurSrcScratch = Uint8List(needed);
+  if (_blurTmpScratch.length < needed) _blurTmpScratch = Uint8List(needed);
+  final src = _blurSrcScratch;
+  final tmp = _blurTmpScratch;
+
+  final lw = layer.width;
+  final dstBytes = layer.bytes;
   for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      final lx = x0 + x, ly = y0 + y;
-      if (!layer.inBounds(lx, ly)) continue;
-      final i = layer.idx(lx, ly), o = (y * w + x) * 4;
-      src[o] = layer.bytes[i];
-      src[o + 1] = layer.bytes[i + 1];
-      src[o + 2] = layer.bytes[i + 2];
-      src[o + 3] = layer.bytes[i + 3];
-    }
-  }
-  final tmp = Uint8List(w * h * 4);
-  _boxPass(src, tmp, w, h, radius, true);
-  _boxPass(tmp, src, w, h, radius, false);
-  final n = d.sprite.size;
-  for (var y = 0; y < h; y++) {
-    for (var x = 0; x < w; x++) {
-      final lx = x0 + x, ly = y0 + y;
-      if (!layer.inBounds(lx, ly)) continue;
-      var wgt = _sampleAlpha(d, lx, ly, cos, sin, n) * d.opacity;
-      if (mask != null) wgt *= mask.bytes[mask.idx(lx, ly) + 3] / 255;
-      if (wgt <= 0) continue;
-      final i = layer.idx(lx, ly), o = (y * w + x) * 4;
-      for (var c = 0; c < 4; c++) {
-        layer.bytes[i + c] = (src[o + c] * wgt +
-                layer.bytes[i + c] * (1 - wgt))
-            .round();
+    var si = ((y0 + y) * lw + x0) * 4;
+    var o = y * w * 4;
+    for (var x = 0; x < w; x++, si += 4, o += 4) {
+      final a = dstBytes[si + 3];
+      if (a == 0) {
+        src[o] = 0;
+        src[o + 1] = 0;
+        src[o + 2] = 0;
+        src[o + 3] = 0;
+      } else if (a == 255) {
+        src[o] = dstBytes[si];
+        src[o + 1] = dstBytes[si + 1];
+        src[o + 2] = dstBytes[si + 2];
+        src[o + 3] = 255;
+      } else {
+        final t0 = dstBytes[si] * a + 128;
+        final t1 = dstBytes[si + 1] * a + 128;
+        final t2 = dstBytes[si + 2] * a + 128;
+        src[o] = (t0 + (t0 >> 8)) >> 8;
+        src[o + 1] = (t1 + (t1 >> 8)) >> 8;
+        src[o + 2] = (t2 + (t2 >> 8)) >> 8;
+        src[o + 3] = a;
       }
     }
+  }
+  _boxPass(src, tmp, w, h, radius, true);
+  _boxPass(tmp, src, w, h, radius, false);
+
+  final n = d.sprite.size;
+  final halfN = (n - 1) * 0.5;
+  final spriteAlpha = d.sprite.alpha;
+  final half = d.size * 0.5;
+  final invHalf = 1.0 / (half < 0.75 ? 0.75 : half);
+  final uxStep = cos * invHalf;
+  final uyStep = sin * invHalf;
+  final vxStep = -sin * invHalf;
+  final vyStep = cos * invHalf;
+  final dx0 = x0 + 0.5 - d.x;
+  final dy0 = y0 + 0.5 - d.y;
+  var rowU = (dx0 * cos + dy0 * sin) * invHalf;
+  var rowV = (-dx0 * sin + dy0 * cos) * invHalf;
+  final maskBytes = mask?.bytes;
+  final maskW = mask?.width ?? 0;
+  final dabOp = d.opacity;
+
+  for (var y = 0; y < h; y++) {
+    var u = rowU, v = rowV;
+    var di = ((y0 + y) * lw + x0) * 4;
+    var mi = maskBytes != null ? ((y0 + y) * maskW + x0) * 4 + 3 : 0;
+    var o = y * w * 4;
+    for (var x = 0; x < w; x++, di += 4, mi += 4, o += 4) {
+      if (u >= -1.0 && u <= 1.0 && v >= -1.0 && v <= 1.0) {
+        final sx = ((u + 1.0) * halfN + 0.5).toInt();
+        final sy = ((v + 1.0) * halfN + 0.5).toInt();
+        final spriteA = spriteAlpha[sy * n + sx];
+        if (spriteA != 0) {
+          var wgt = (spriteA / 255.0) * dabOp;
+          if (maskBytes != null) wgt *= maskBytes[mi] / 255.0;
+          if (wgt > 0) {
+            final invWgt = 1.0 - wgt;
+            final da = dstBytes[di + 3];
+            final ba = src[o + 3];
+            if (alphaLock) {
+              if (da != 0 && ba != 0) {
+                final invBa = 255.0 / ba;
+                final bR = src[o] * invBa;
+                final bG = src[o + 1] * invBa;
+                final bB = src[o + 2] * invBa;
+                dstBytes[di] =
+                    (bR * wgt + dstBytes[di] * invWgt).round().clamp(0, 255);
+                dstBytes[di + 1] =
+                    (bG * wgt + dstBytes[di + 1] * invWgt).round().clamp(0, 255);
+                dstBytes[di + 2] =
+                    (bB * wgt + dstBytes[di + 2] * invWgt).round().clamp(0, 255);
+              }
+            } else {
+              final outA = (ba * wgt + da * invWgt).round().clamp(0, 255);
+              if (outA == 0) {
+                dstBytes[di] = 0;
+                dstBytes[di + 1] = 0;
+                dstBytes[di + 2] = 0;
+                dstBytes[di + 3] = 0;
+              } else {
+                final dPreR = (dstBytes[di] * da) / 255.0;
+                final dPreG = (dstBytes[di + 1] * da) / 255.0;
+                final dPreB = (dstBytes[di + 2] * da) / 255.0;
+                final outPreR = src[o] * wgt + dPreR * invWgt;
+                final outPreG = src[o + 1] * wgt + dPreG * invWgt;
+                final outPreB = src[o + 2] * wgt + dPreB * invWgt;
+                final invOutA = 255.0 / outA;
+                dstBytes[di] = (outPreR * invOutA).round().clamp(0, 255);
+                dstBytes[di + 1] = (outPreG * invOutA).round().clamp(0, 255);
+                dstBytes[di + 2] = (outPreB * invOutA).round().clamp(0, 255);
+                dstBytes[di + 3] = outA;
+              }
+            }
+          }
+        }
+      }
+      u += uxStep;
+      v += vxStep;
+    }
+    rowU += uyStep;
+    rowV += vyStep;
   }
 }
 
 void _boxPass(Uint8List src, Uint8List dst, int w, int h, int r, bool horiz) {
   final len = horiz ? w : h;
   final lines = horiz ? h : w;
+  final step = horiz ? 4 : w * 4;
+  final lineStride = horiz ? w * 4 : 4;
+  final div = 2 * r + 1;
+  final last = len - 1;
   for (var line = 0; line < lines; line++) {
+    final base = line * lineStride;
     var sum0 = 0, sum1 = 0, sum2 = 0, sum3 = 0;
-    int at(int t) {
-      final c = t.clamp(0, len - 1);
-      return horiz ? (line * w + c) * 4 : (c * w + line) * 4;
-    }
-
     for (var t = -r; t <= r; t++) {
-      final i = at(t);
-      sum0 += src[i]; sum1 += src[i + 1]; sum2 += src[i + 2]; sum3 += src[i + 3];
+      final c = t < 0 ? 0 : (t > last ? last : t);
+      final i = base + c * step;
+      sum0 += src[i];
+      sum1 += src[i + 1];
+      sum2 += src[i + 2];
+      sum3 += src[i + 3];
     }
-    final div = 2 * r + 1;
-    for (var t = 0; t < len; t++) {
-      final o = at(t);
+    var o = base;
+    for (var t = 0; t < len; t++, o += step) {
       dst[o] = sum0 ~/ div;
       dst[o + 1] = sum1 ~/ div;
       dst[o + 2] = sum2 ~/ div;
       dst[o + 3] = sum3 ~/ div;
-      final ia = at(t + r + 1), rem = at(t - r);
+      final addIdx = t + r + 1;
+      final remIdx = t - r;
+      final ia = base + (addIdx > last ? last : addIdx) * step;
+      final rem = base + (remIdx < 0 ? 0 : remIdx) * step;
       sum0 += src[ia] - src[rem];
       sum1 += src[ia + 1] - src[rem + 1];
       sum2 += src[ia + 2] - src[rem + 2];
