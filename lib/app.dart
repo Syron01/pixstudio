@@ -26,23 +26,38 @@ class _PixStudioAppState extends State<PixStudioApp> {
   late final LocaleModel locale = LocaleModel(settings.locale);
   final GlobalKey<NavigatorState> _nav = GlobalKey<NavigatorState>();
 
+  void _onSettingsChanged() {
+    locale.set(settings.locale);
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
-    settings.addListener(() {
-      locale.set(settings.locale);
-      setState(() {});
-    });
+    settings.addListener(_onSettingsChanged);
+  }
+
+  @override
+  void dispose() {
+    settings.removeListener(_onSettingsChanged);
+    settings.dispose();
+    super.dispose();
   }
 
   Future<void> _open(String id) async {
     final doc = await store.load(id);
     if (doc == null || !mounted) return;
-    _pushEditor(doc, id);
+    await _pushEditor(doc, id);
   }
 
-  void _pushEditor(PaintDocument doc, String id) {
-    final c = EditorController(doc: doc, projectId: id, store: store);
+  Future<void> _pushEditor(PaintDocument doc, String id) async {
+    final c = EditorController(
+      doc: doc,
+      projectId: id,
+      store: store,
+      undoBudgetMB: settings.undoBudgetMB,
+    );
+    c.undo.budgetBytes = settings.undoBudgetMB * 1024 * 1024;
     c.grid = settings.gridDefault;
     c.timelapseEnabled = settings.timelapseDefault;
     c.pressureEnabled = settings.pressureDefault;
@@ -54,14 +69,28 @@ class _PixStudioAppState extends State<PixStudioApp> {
     c.snapEnabled = settings.snapDefault;
     if (settings.userPalette != null) c.palette = settings.userPalette!;
     c.onPaletteChanged = settings.setPalette;
-    _nav.currentState!.push(
-      MaterialPageRoute(
-        builder: (_) => LocaleScope(
-          model: locale,
-          child: EditorScreen(c: c, settings: settings),
+
+    void onSettings() {
+      final newBudget = settings.undoBudgetMB * 1024 * 1024;
+      if (c.undo.budgetBytes != newBudget) {
+        c.undo.budgetBytes = newBudget;
+      }
+    }
+
+    settings.addListener(onSettings);
+    try {
+      await _nav.currentState!.push(
+        MaterialPageRoute(
+          builder: (_) => LocaleScope(
+            model: locale,
+            child: EditorScreen(c: c, settings: settings),
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      settings.removeListener(onSettings);
+      c.undo.clear();
+    }
   }
 
   @override

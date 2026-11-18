@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 90 90" width="90" height="90">
+  <defs>
+    <radialGradient id="capeGrad" cx="50%" cy="20%" r="80%">
+      <stop offset="0%" stop-color="#801535"/>
+      <stop offset="60%" stop-color="#4A0518"/>
+      <stop offset="100%" stop-color="#24020B"/>
+    </radialGradient>
+    <filter id="capeShadow"><feDropShadow dx="0" dy="4" stdDeviation="3" flood-color="#000" flood-opacity="0.45"/></filter>
+  </defs>
+  <!-- Little cape flowing behind the character -->
+  <path d="M 28 14 Q 45 10 62 14 L 78 76 Q 45 88 12 76 Z" fill="url(#capeGrad)" filter="url(#capeShadow)"/>
+  <!-- Folds and shading in the fabric -->
+  <path d="M 34 16 Q 40 48 30 78" stroke="#330310" stroke-width="2.5" fill="none"/>
+  <path d="M 56 16 Q 50 48 60 78" stroke="#330310" stroke-width="2.5" fill="none"/>
+  <path d="M 45 14 L 45 82" stroke="#9E1E42" stroke-width="1.8" fill="none" opacity="0.5"/>
+  <!-- Gold brooch clip at the top collar -->
+  <circle cx="45" cy="14" r="5" fill="#D4AF37"/>
+  <circle cx="45" cy="14" r="2.5" fill="#00E5FF"/>
+</svg>

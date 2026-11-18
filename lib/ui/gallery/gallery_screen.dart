@@ -20,9 +20,7 @@ const double _bottomBarHeight = 60;
 const double _tileGap = 12;
 const double _titleHeight = 46;
 const Color _ibisRed = Color(0xFFE5242A);
-const Color _popupRow = Color(0xFFE6E6E6);
 const Color _disabledIcon = Color(0xFF7A7A7A);
-const Color _hairline = Color(0xFFB4B4B4);
 
 enum _GallerySort { newest, name }
 
@@ -297,10 +295,7 @@ class _GalleryScreenState extends State<GalleryScreen>
     final trimmed = name?.trim() ?? '';
     if (!mounted || trimmed.isEmpty || trimmed == meta.name) return;
     await _runBusy(() async {
-      final doc = await widget.store.load(meta.id);
-      if (doc == null) return;
-      doc.name = trimmed;
-      await widget.store.save(doc, meta.id);
+      await widget.store.rename(meta.id, trimmed);
       await _refresh();
     });
   }
@@ -845,7 +840,7 @@ class _GalleryScreenState extends State<GalleryScreen>
                                   style: Px.body(
                                     context,
                                     16,
-                                    color: const Color(0xFF8A8A8A),
+                                    color: t.muted,
                                   ),
                                 ),
                                 const SizedBox(height: 14),
@@ -1100,21 +1095,22 @@ class _ArtTileState extends State<_ArtTile> {
     _thumb = _loadThumb();
   }
 
-  Future<File?> _loadThumb() async {
+  Future<File?> _loadThumb({bool evict = false}) async {
     final file = await widget.store.thumbFile(widget.meta.id);
-    return await file.exists() ? file : null;
+    if (!await file.exists()) return null;
+    if (evict) {
+      await FileImage(file).evict();
+    }
+    return file;
   }
 
   @override
   void didUpdateWidget(covariant _ArtTile old) {
     super.didUpdateWidget(old);
-    if (old.meta.modified != widget.meta.modified) {
-      // thumb.png is overwritten in place; FileImage caches by path, so evict
-      // or the tile would keep showing the previous drawing.
-      _thumb.then((f) {
-        if (f != null) FileImage(f).evict();
+    if (old.meta.modified != widget.meta.modified || old.meta.id != widget.meta.id) {
+      setState(() {
+        _thumb = _loadThumb(evict: true);
       });
-      _thumb = _loadThumb();
     }
   }
 
@@ -1145,7 +1141,7 @@ class _ArtTileState extends State<_ArtTile> {
                 color: const Color(0xFFFFFFFF),
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(
-                  color: widget.selected ? t.link : _hairline,
+                  color: widget.selected ? t.link : t.panelBorder,
                   width: widget.selected ? 2 : 1,
                 ),
                 boxShadow: const [
@@ -1264,16 +1260,31 @@ class _SelectDot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Px.of(context);
+    final isDark = t.bg.computeLuminance() < 0.5;
+    final checkColor =
+        color.computeLuminance() > 0.5 ? const Color(0xFF111111) : Colors.white;
+    final unselectedBg =
+        isDark ? const Color(0x66000000) : const Color(0xCCFFFFFF);
+    final borderColor = selected ? color : Colors.white;
+
     return Container(
       width: 24,
       height: 24,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: selected ? color : const Color(0xCCFFFFFF),
-        border: Border.all(color: Colors.white, width: 1.5),
+        color: selected ? color : unselectedBg,
+        border: Border.all(color: borderColor, width: 1.5),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x33000000),
+            blurRadius: 4,
+            offset: Offset(0, 1),
+          ),
+        ],
       ),
       child: selected
-          ? const Icon(Icons.check, size: 15, color: Colors.white)
+          ? Icon(Icons.check, size: 15, color: checkColor)
           : null,
     );
   }
@@ -1476,14 +1487,14 @@ class _PleaseSelectPopup extends StatelessWidget {
     final left = (anchorX - width / 2).clamp(12.0, screen - width - 12);
     final items = <(String, String, Color)>[
       (tr(context, 'Delete Permanently'), 'delete', _ibisRed),
-      (tr(context, 'Duplicate'), 'duplicate', const Color(0xFF111111)),
+      (tr(context, 'Duplicate'), 'duplicate', t.text),
       if (single)
-        (tr(context, 'Rename'), 'rename', const Color(0xFF111111)),
+        (tr(context, 'Rename'), 'rename', t.text),
       if (single)
         (
           tr(context, 'Save Image (PNG)'),
           'png',
-          const Color(0xFF111111),
+          t.text,
         ),
     ];
     return Stack(
@@ -1534,7 +1545,7 @@ class _PleaseSelectPopup extends StatelessWidget {
                     Container(
                       margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
                       decoration: BoxDecoration(
-                        color: _popupRow,
+                        color: t.well,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       clipBehavior: Clip.antiAlias,
@@ -1543,10 +1554,10 @@ class _PleaseSelectPopup extends StatelessWidget {
                         children: [
                           for (var i = 0; i < items.length; i++) ...[
                             if (i > 0)
-                              const Divider(
+                              Divider(
                                 height: 1,
                                 thickness: 1,
-                                color: _hairline,
+                                color: t.panelBorder.withValues(alpha: 0.5),
                               ),
                             _row(context, items[i].$1, items[i].$2, items[i].$3),
                           ],
@@ -1556,7 +1567,7 @@ class _PleaseSelectPopup extends StatelessWidget {
                     Container(
                       margin: const EdgeInsets.fromLTRB(10, 0, 10, 10),
                       decoration: BoxDecoration(
-                        color: _popupRow,
+                        color: t.well,
                         borderRadius: BorderRadius.circular(12),
                       ),
                       clipBehavior: Clip.antiAlias,
@@ -1564,7 +1575,7 @@ class _PleaseSelectPopup extends StatelessWidget {
                         context,
                         tr(context, 'Cancel'),
                         null,
-                        const Color(0xFF111111),
+                        t.text,
                         weight: FontWeight.w600,
                         center: true,
                       ),
@@ -1894,6 +1905,7 @@ class _EmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final t = Px.of(context);
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
@@ -1903,7 +1915,7 @@ class _EmptyState extends StatelessWidget {
             Text(
               tr(context, 'No artworks yet'),
               textAlign: TextAlign.center,
-              style: Px.body(context, 18, color: const Color(0xFF8A8A8A)),
+              style: Px.body(context, 18, color: t.muted),
             ),
             const SizedBox(height: 20),
             ConstrainedBox(

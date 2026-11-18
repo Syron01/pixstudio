@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../../engine/transform.dart';
 import '../../platform/export.dart';
 import '../../state/editor_controller.dart';
+import '../../state/persistence.dart';
 import '../../state/settings_controller.dart';
 import '../dialogs/export_sheet.dart';
 import '../dialogs/text_dialog.dart';
@@ -49,7 +50,8 @@ class _EditorScreenState extends State<EditorScreen> {
   bool _slidersOff = false;
   String? _toast;
   Timer? _toastTimer;
-  ToolType? _prevTool;
+  ToolType? _spacePrevTool;
+  ToolType? _sidebarPrevTool;
   final GlobalKey _canvasBoxKey = GlobalKey();
 
   EditorController get c => widget.c;
@@ -57,6 +59,15 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    // Restore paper template and warm tint if persisted on doc
+    if (c.doc.paperTemplate != 'none') {
+      try {
+        c.paperTemplate = PaperTemplate.values.byName(c.doc.paperTemplate);
+      } catch (_) {}
+    }
+    c.paperWarmTint = c.doc.paperWarmTint;
+    c.addListener(_syncDocPaper);
+
     widget.settings.addListener(_onSettings);
     c.onToast = (m) {
       setState(() => _toast = m);
@@ -69,6 +80,11 @@ class _EditorScreenState extends State<EditorScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) => c.fitView());
   }
 
+  void _syncDocPaper() {
+    c.doc.paperTemplate = c.paperTemplate.name;
+    c.doc.paperWarmTint = c.paperWarmTint;
+  }
+
   void _onSettings() {
     if (c.procreateMode != widget.settings.procreateMode) {
       c.procreateMode = widget.settings.procreateMode;
@@ -78,6 +94,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    c.removeListener(_syncDocPaper);
     widget.settings.removeListener(_onSettings);
     _toastTimer?.cancel();
     c.dispose();
@@ -85,6 +102,7 @@ class _EditorScreenState extends State<EditorScreen> {
   }
 
   Future<void> _back() async {
+    _syncDocPaper();
     await c.saveNow();
     if (mounted) Navigator.pop(context);
   }
@@ -321,9 +339,12 @@ class _EditorScreenState extends State<EditorScreen> {
       c.redoAction,
     );
     ctrl(LogicalKeyboardKey.keyY, c.redoAction);
-    ctrl(LogicalKeyboardKey.keyS, () {
-      c.saveNow();
-      c.toast(tr(context, 'Saved'));
+    ctrl(LogicalKeyboardKey.keyS, () async {
+      final ok = await (c.saveNow() as dynamic);
+      if (!mounted) return;
+      if (ok != false) {
+        c.toast(tr(context, 'Saved'));
+      }
     });
     ctrl(LogicalKeyboardKey.keyE, () => showExportSheet(context, c));
     ctrl(LogicalKeyboardKey.keyI, _import);
@@ -390,12 +411,12 @@ class _EditorScreenState extends State<EditorScreen> {
   KeyEventResult _key(FocusNode node, KeyEvent e) {
     if (e.logicalKey == LogicalKeyboardKey.space) {
       if (_typing) return KeyEventResult.ignored;
-      if (e is KeyDownEvent && _prevTool == null) {
-        _prevTool = c.tool;
+      if (e is KeyDownEvent && _spacePrevTool == null) {
+        _spacePrevTool = c.tool;
         c.setTool(ToolType.hand);
-      } else if (e is KeyUpEvent && _prevTool != null) {
-        c.setTool(_prevTool!);
-        _prevTool = null;
+      } else if (e is KeyUpEvent && _spacePrevTool != null) {
+        c.setTool(_spacePrevTool!);
+        _spacePrevTool = null;
       }
       return KeyEventResult.handled;
     }
@@ -577,10 +598,10 @@ class _EditorScreenState extends State<EditorScreen> {
                             pickerActive: c.tool == ToolType.picker,
                             onModify: () {
                               if (c.tool == ToolType.picker) {
-                                c.setTool(_prevTool ?? ToolType.brush);
-                                _prevTool = null;
+                                c.setTool(_sidebarPrevTool ?? ToolType.brush);
+                                _sidebarPrevTool = null;
                               } else {
-                                _prevTool = c.tool;
+                                _sidebarPrevTool = c.tool;
                                 c.setTool(ToolType.picker);
                                 c.toast(tr(context, 'Eyedropper'));
                               }
@@ -611,8 +632,9 @@ class _EditorScreenState extends State<EditorScreen> {
                               onSettings: () => Navigator.push(
                                 context,
                                 MaterialPageRoute(
-                                    builder: (_) => SettingsScreen(
-                                        settings: widget.settings)),
+                                    builder: (_) => Scaffold(
+                                        body: SettingsScreen(
+                                            settings: widget.settings))),
                               ),
                               onAnimation: () {
                                 if (c.doc.frames.length <= 1) {
@@ -1187,7 +1209,8 @@ class _EditorScreenState extends State<EditorScreen> {
         onSettings: () => Navigator.push(
           context,
           MaterialPageRoute(
-            builder: (_) => SettingsScreen(settings: widget.settings),
+            builder: (_) =>
+                Scaffold(body: SettingsScreen(settings: widget.settings)),
           ),
         ),
       );
@@ -1919,13 +1942,26 @@ class _ReferenceWindowState extends State<_ReferenceWindow> {
     _loadUi();
   }
 
+  @override
+  void dispose() {
+    _refUi?.dispose();
+    _refUi = null;
+    super.dispose();
+  }
+
   void _loadUi() {
     final ref = widget.c.referenceImage;
     if (ref != null) {
       ref.toUiImage().then((img) {
-        if (mounted) setState(() => _refUi = img);
+        if (!mounted || widget.c.referenceImage != ref) {
+          img.dispose();
+          return;
+        }
+        _refUi?.dispose();
+        setState(() => _refUi = img);
       });
     } else {
+      _refUi?.dispose();
       _refUi = null;
     }
   }
@@ -1939,6 +1975,7 @@ class _ReferenceWindowState extends State<_ReferenceWindow> {
   }
 
   void _clear() {
+    _refUi?.dispose();
     setState(() {
       widget.c.referenceImage = null;
       _refUi = null;

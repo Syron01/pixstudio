@@ -3,10 +3,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../engine/document.dart';
 import '../ui/theme.dart';
 
 class SettingsController extends ChangeNotifier {
   SettingsController() {
+    UndoStack.defaultBudgetBytes = undoBudgetMB * 1024 * 1024;
     _loading = _load();
   }
 
@@ -39,6 +41,9 @@ class SettingsController extends ChangeNotifier {
   bool rightHandedDefault = false;
   bool brushCursorDefault = true;
   int undoBudgetMB = 768;
+
+  /// Active undo budget in bytes.
+  int get undoBudgetBytes => undoBudgetMB * 1024 * 1024;
 
   /// Whether the active theme is a dark one (kept for existing callers).
   bool get dark => PxThemes.byId(themeId).isDark;
@@ -77,6 +82,7 @@ class SettingsController extends ChangeNotifier {
     rightHandedDefault = p.getBool('rightHanded') ?? false;
     brushCursorDefault = p.getBool('brushCursor') ?? true;
     undoBudgetMB = p.getInt('undoBudget') ?? 768;
+    UndoStack.defaultBudgetBytes = undoBudgetMB * 1024 * 1024;
     final storedPalette = p.getStringList(_paletteKey);
     userPalette = storedPalette == null
         ? null
@@ -128,6 +134,7 @@ class SettingsController extends ChangeNotifier {
         await p.setBool(key, pressureDefault);
       case 'undoBudget':
         undoBudgetMB = value as int;
+        UndoStack.defaultBudgetBytes = undoBudgetMB * 1024 * 1024;
         await p.setInt(key, undoBudgetMB);
       case 'cornerRadius':
         cornerRadius = (value as num).toDouble();

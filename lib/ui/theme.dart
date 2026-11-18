@@ -47,7 +47,7 @@ class PxTokens {
   final Color bgGlow;
   final Color panel;
 
-  /// Kept for API compatibility; always transparent — separation is tonal.
+  /// Subtle border for panels and soft-UI depth.
   final Color panelBorder;
   final Color text;
   final Color muted;
@@ -59,20 +59,20 @@ class PxTokens {
   final Color canvasBg;
 
   /// Text/icon color that reads well on top of [accent].
-  Color get onAccent => bestOn(accent);
+  Color get onAccent => readableOn(bestOn(accent), [accent], min: 4.5);
 
   static const dark = PxTokens(
     bg: Color(0xFF000000),
     bgGlow: Color(0x00000000),
     panel: Color(0xF5101010),
-    panelBorder: Color(0x00000000),
+    panelBorder: Color(0x18FFFFFF),
     text: Color(0xFFF5F5F5),
     muted: Color(0xFF9A9A9A),
     accent: Color(0xFFF5F5F5),
     glow: Color(0xFFF5F5F5),
-    pill: Color(0xFFF5F5F5),
-    pillText: Color(0xFF141414),
-    danger: Color(0xFFE4573D),
+    pill: Color(0xFF141210),
+    pillText: Color(0xFFF5F5F5),
+    danger: Color(0xFFFF6B6B),
     canvasBg: Color(0xFF0A0A0A),
   );
 
@@ -80,13 +80,13 @@ class PxTokens {
     bg: Color(0xFFFFFFF0),
     bgGlow: Color(0x00000000),
     panel: Color(0xF7FAFAFA),
-    panelBorder: Color(0x00000000),
+    panelBorder: Color(0x12000000),
     text: Color(0xFF1C1B18),
     muted: Color(0xFF6E6C66),
     accent: Color(0xFF1C1B18),
     glow: Color(0xFF1C1B18),
-    pill: Color(0xFF1C1B18),
-    pillText: Color(0xFFFAFAFA),
+    pill: Color(0xFFFFFFFF),
+    pillText: Color(0xFF1C1B18),
     danger: Color(0xFFC8442E),
     canvasBg: Color(0xFFEAE8E1),
   );
@@ -163,15 +163,21 @@ class PxThemeDef {
       [panelOpaque, bg],
       towards: body,
     );
-    final pill = a;
-    final pillText = readableOn(bestOn(a), [pill]);
+    final pill = bestOn(a);
+    final pillText = readableOn(bestOn(pill), [pill], min: 4.5);
+    final borderC = isDark
+        ? const Color(0x18FFFFFF)
+        : const Color(0x12000000);
+    final dangerRaw = isDark ? const Color(0xFFFF6B6B) : const Color(0xFFC8442E);
+    final danger = readableOn(dangerRaw, [panelOpaque, bg], towards: edge, min: 4.5);
+    final barC = isDark
+        ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.07)!
+        : Color.lerp(surface, text, 0.05)!;
+    final link = readableOn(a, [barC, panelOpaque, bg], towards: edge, min: 4.5);
     final paperC = paper ?? bg;
     final onPaperC = bestOn(paperC) == const Color(0xFFFFFFFF)
         ? const Color(0xFFF5F5F5)
         : const Color(0xFF1C1B18);
-    final barC = isDark
-        ? Color.lerp(bg, const Color(0xFFFFFFFF), 0.07)!
-        : Color.lerp(surface, text, 0.05)!;
     final wellC = isDark
         ? Color.lerp(surface, const Color(0xFF000000), 0.45)!
         : Color.lerp(surface, text, 0.06)!;
@@ -181,20 +187,20 @@ class PxThemeDef {
       onPaper: onPaperC,
       bar: barC,
       onBar: bestOn(barC),
-      link: readableOn(a, [barC], min: 3.0),
+      link: link,
       well: wellC,
       chip: surface.withValues(alpha: isDark ? 0.82 : 0.86),
       bg: bg,
       bgGlow: const Color(0x00000000),
       panel: panel,
-      panelBorder: const Color(0x00000000),
+      panelBorder: borderC,
       text: body,
       muted: muted,
       accent: a,
       glow: a,
       pill: pill,
       pillText: pillText,
-      danger: const Color(0xFFC8442E),
+      danger: danger,
       canvasBg: work,
     );
   }
@@ -346,9 +352,10 @@ class Px {
         fontFamily: 'Manrope',
       ),
       switchTheme: SwitchThemeData(
-        thumbColor: WidgetStatePropertyAll(t.pillText),
+        thumbColor: WidgetStateProperty.resolveWith((s) =>
+            s.contains(WidgetState.selected) ? t.pill : t.muted),
         trackColor: WidgetStateProperty.resolveWith((s) =>
-            s.contains(WidgetState.selected) ? t.accent : t.muted),
+            s.contains(WidgetState.selected) ? t.accent : t.well),
         trackOutlineColor: const WidgetStatePropertyAll(Colors.transparent),
       ),
       tooltipTheme: TooltipThemeData(
@@ -356,6 +363,7 @@ class Px {
         decoration: BoxDecoration(
           color: t.pill,
           borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: t.panelBorder, width: 0.5),
         ),
       ),
     );

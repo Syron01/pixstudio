@@ -20,6 +20,7 @@ Uint8List runFilter(FilterJob j) {
     case 'brightness':
       final v = _p(j, 'value', 0) * 255;
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         px[i] = (px[i] + v).round().clamp(0, 255);
         px[i + 1] = (px[i + 1] + v).round().clamp(0, 255);
         px[i + 2] = (px[i + 2] + v).round().clamp(0, 255);
@@ -28,6 +29,7 @@ Uint8List runFilter(FilterJob j) {
       final c = _p(j, 'value', 0);
       final f = (1 + c) / (1 - c.clamp(-0.99, 0.99));
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         for (var k = 0; k < 3; k++) {
           px[i + k] = ((px[i + k] - 128) * f + 128).round().clamp(0, 255);
         }
@@ -35,6 +37,7 @@ Uint8List runFilter(FilterJob j) {
     case 'saturation':
       final s = 1 + _p(j, 'value', 0);
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         final l = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
         for (var k = 0; k < 3; k++) {
           px[i + k] = (l + (px[i + k] - l) * s).round().clamp(0, 255);
@@ -43,23 +46,27 @@ Uint8List runFilter(FilterJob j) {
     case 'hue':
       final shift = _p(j, 'value', 0);
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         final hsv = ColorX.rgbToHsv(px[i], px[i + 1], px[i + 2]);
         final rgb = ColorX.hsvToRgb(hsv[0] + shift, hsv[1], hsv[2]);
         px[i] = rgb[0]; px[i + 1] = rgb[1]; px[i + 2] = rgb[2];
       }
     case 'invert':
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         px[i] = 255 - px[i];
         px[i + 1] = 255 - px[i + 1];
         px[i + 2] = 255 - px[i + 2];
       }
     case 'grayscale':
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         final l = (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]).round();
         px[i] = l; px[i + 1] = l; px[i + 2] = l;
       }
     case 'sepia':
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         final r = px[i], g = px[i + 1], b = px[i + 2];
         px[i] = (0.393 * r + 0.769 * g + 0.189 * b).round().clamp(0, 255);
         px[i + 1] = (0.349 * r + 0.686 * g + 0.168 * b).round().clamp(0, 255);
@@ -69,6 +76,7 @@ Uint8List runFilter(FilterJob j) {
       final levels = _p(j, 'levels', 4).clamp(2, 16).round();
       final step = 255 / (levels - 1);
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         for (var k = 0; k < 3; k++) {
           px[i + k] = ((px[i + k] / step).round() * step).round();
         }
@@ -76,6 +84,7 @@ Uint8List runFilter(FilterJob j) {
     case 'threshold':
       final t = _p(j, 'value', 128);
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         final l = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
         final v = l >= t ? 255 : 0;
         px[i] = v; px[i + 1] = v; px[i + 2] = v;
@@ -110,6 +119,7 @@ Uint8List runFilter(FilterJob j) {
     case 'temperature':
       final t = _p(j, 'value', 0) * 60;
       for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
         px[i] = (px[i] + t).round().clamp(0, 255);
         px[i + 2] = (px[i + 2] - t).round().clamp(0, 255);
       }
@@ -165,18 +175,29 @@ void _mosaic(FilterJob j, int size) {
   final w = j.width, h = j.height, px = j.bytes;
   for (var by = 0; by < h; by += size) {
     for (var bx = 0; bx < w; bx += size) {
-      var r = 0, g = 0, b = 0, a = 0, c = 0;
+      var pr = 0, pg = 0, pb = 0, sumA = 0, c = 0;
       for (var y = by; y < math.min(by + size, h); y++) {
         for (var x = bx; x < math.min(bx + size, w); x++) {
           final i = (y * w + x) * 4;
-          r += px[i]; g += px[i + 1]; b += px[i + 2]; a += px[i + 3]; c++;
+          final a = px[i + 3];
+          pr += px[i] * a;
+          pg += px[i + 1] * a;
+          pb += px[i + 2] * a;
+          sumA += a;
+          c++;
         }
       }
-      r ~/= c; g ~/= c; b ~/= c; a ~/= c;
+      final avgA = sumA ~/ c;
+      final outR = sumA > 0 ? (pr / sumA).round().clamp(0, 255) : 0;
+      final outG = sumA > 0 ? (pg / sumA).round().clamp(0, 255) : 0;
+      final outB = sumA > 0 ? (pb / sumA).round().clamp(0, 255) : 0;
       for (var y = by; y < math.min(by + size, h); y++) {
         for (var x = bx; x < math.min(bx + size, w); x++) {
           final i = (y * w + x) * 4;
-          px[i] = r; px[i + 1] = g; px[i + 2] = b; px[i + 3] = a;
+          px[i] = outR;
+          px[i + 1] = outG;
+          px[i + 2] = outB;
+          px[i + 3] = avgA;
         }
       }
     }
@@ -185,13 +206,48 @@ void _mosaic(FilterJob j, int size) {
 
 void _blur(FilterJob j, int radius) {
   final w = j.width, h = j.height;
-  final src = Uint8List.fromList(j.bytes);
-  final tmp = Uint8List(j.bytes.length);
+  final n = j.bytes.length;
+  final src = Uint8List(n);
+  // Operate in premultiplied space to eliminate dark fringe halos around transparent borders
+  for (var i = 0; i < n; i += 4) {
+    final a = j.bytes[i + 3];
+    if (a == 255) {
+      src[i] = j.bytes[i];
+      src[i + 1] = j.bytes[i + 1];
+      src[i + 2] = j.bytes[i + 2];
+    } else if (a == 0) {
+      src[i] = 0;
+      src[i + 1] = 0;
+      src[i + 2] = 0;
+    } else {
+      src[i] = (j.bytes[i] * a + 127) ~/ 255;
+      src[i + 1] = (j.bytes[i + 1] * a + 127) ~/ 255;
+      src[i + 2] = (j.bytes[i + 2] * a + 127) ~/ 255;
+    }
+    src[i + 3] = a;
+  }
+  final tmp = Uint8List(n);
   for (var pass = 0; pass < 3; pass++) {
     _boxH(src, tmp, w, h, radius);
     _boxV(tmp, src, w, h, radius);
   }
-  j.bytes.setAll(0, src);
+  for (var i = 0; i < n; i += 4) {
+    final a = src[i + 3];
+    j.bytes[i + 3] = a;
+    if (a == 0) {
+      j.bytes[i] = 0;
+      j.bytes[i + 1] = 0;
+      j.bytes[i + 2] = 0;
+    } else if (a == 255) {
+      j.bytes[i] = src[i];
+      j.bytes[i + 1] = src[i + 1];
+      j.bytes[i + 2] = src[i + 2];
+    } else {
+      j.bytes[i] = ((src[i] * 255 + (a >> 1)) ~/ a).clamp(0, 255);
+      j.bytes[i + 1] = ((src[i + 1] * 255 + (a >> 1)) ~/ a).clamp(0, 255);
+      j.bytes[i + 2] = ((src[i + 2] * 255 + (a >> 1)) ~/ a).clamp(0, 255);
+    }
+  }
 }
 
 void _boxH(Uint8List src, Uint8List dst, int w, int h, int r) {
@@ -239,20 +295,23 @@ void _boxV(Uint8List src, Uint8List dst, int w, int h, int r) {
 }
 
 void _sharpen(FilterJob j, double amount) {
+  if (amount == 0) return;
   final w = j.width, h = j.height, px = j.bytes;
   final src = Uint8List.fromList(px);
   for (var y = 1; y < h - 1; y++) {
     for (var x = 1; x < w - 1; x++) {
       final i = (y * w + x) * 4;
+      final a = src[i + 3];
+      if (a == 0) continue;
+      final iL = i - 4, iR = i + 4, iT = i - w * 4, iB = i + w * 4;
+      final aL = src[iL + 3], aR = src[iR + 3], aT = src[iT + 3], aB = src[iB + 3];
+      final sumA = aL + aR + aT + aB;
+      if (sumA == 0) continue;
       for (var c = 0; c < 3; c++) {
-        final center = src[i + c] * 5 -
-            src[i - 4 + c] -
-            src[i + 4 + c] -
-            src[i - w * 4 + c] -
-            src[i + w * 4 + c];
-        px[i + c] = (src[i + c] + (center - src[i + c]) * amount)
-            .round()
-            .clamp(0, 255);
+        final sumC = src[iL + c] * aL + src[iR + c] * aR + src[iT + c] * aT + src[iB + c] * aB;
+        final avg = sumC / sumA;
+        final diff = src[i + c] - avg;
+        px[i + c] = (src[i + c] + diff * 4 * amount).round().clamp(0, 255);
       }
     }
   }
@@ -297,12 +356,13 @@ void _bloom(FilterJob j, double amount) {
   final w = j.width, h = j.height, px = j.bytes;
   final bright = Uint8List(px.length);
   for (var i = 0; i < px.length; i += 4) {
-    final l = 0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2];
+    final a = px[i + 3] / 255.0;
+    final l = (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]) * a;
     final t = _smooth01((l - 160) / 95);
-    bright[i] = (px[i] * t).round();
-    bright[i + 1] = (px[i + 1] * t).round();
-    bright[i + 2] = (px[i + 2] * t).round();
-    bright[i + 3] = 255;
+    bright[i] = (px[i] * t * a).round().clamp(0, 255);
+    bright[i + 1] = (px[i + 1] * t * a).round().clamp(0, 255);
+    bright[i + 2] = (px[i + 2] * t * a).round().clamp(0, 255);
+    bright[i + 3] = (px[i + 3] * t).round().clamp(0, 255);
   }
   final tmp = Uint8List(px.length);
   for (var pass = 0; pass < 3; pass++) {
@@ -310,8 +370,24 @@ void _bloom(FilterJob j, double amount) {
     _boxV(tmp, bright, w, h, 8);
   }
   for (var i = 0; i < px.length; i += 4) {
-    for (var c = 0; c < 3; c++) {
-      px[i + c] = (px[i + c] + bright[i + c] * amount).round().clamp(0, 255);
+    final a = px[i + 3] / 255.0;
+    final pr = px[i] * a;
+    final pg = px[i + 1] * a;
+    final pb = px[i + 2] * a;
+    final outR = pr + bright[i] * amount;
+    final outG = pg + bright[i + 1] * amount;
+    final outB = pb + bright[i + 2] * amount;
+    final outA = (px[i + 3] + bright[i + 3] * amount).clamp(0.0, 255.0);
+    final finalA = outA.round().clamp(0, 255);
+    px[i + 3] = finalA;
+    if (finalA > 0) {
+      px[i] = (outR * 255.0 / outA).round().clamp(0, 255);
+      px[i + 1] = (outG * 255.0 / outA).round().clamp(0, 255);
+      px[i + 2] = (outB * 255.0 / outA).round().clamp(0, 255);
+    } else {
+      px[i] = 0;
+      px[i + 1] = 0;
+      px[i + 2] = 0;
     }
   }
 }
@@ -323,6 +399,7 @@ void _gradientMap(FilterJob j) {
   final r2 = (c2 >> 16) & 255, g2 = (c2 >> 8) & 255, b2 = c2 & 255;
   final px = j.bytes;
   for (var i = 0; i < px.length; i += 4) {
+    if (px[i + 3] == 0) continue;
     final t = (0.3 * px[i] + 0.59 * px[i + 1] + 0.11 * px[i + 2]) / 255;
     px[i] = (r1 + (r2 - r1) * t).round();
     px[i + 1] = (g1 + (g2 - g1) * t).round();
@@ -335,13 +412,24 @@ void _levels(FilterJob j) {
   final inW = _p(j, 'white', 255);
   final gamma = _p(j, 'gamma', 1);
   final lut = Uint8List(256);
-  for (var v = 0; v < 256; v++) {
-    var t = ((v - inB) / (inW - inB)).clamp(0.0, 1.0);
-    t = math.pow(t, 1 / gamma).toDouble();
-    lut[v] = (t * 255).round();
+  final span = inW - inB;
+  if (span.abs() < 1) {
+    for (var v = 0; v < 256; v++) {
+      lut[v] = v >= inB ? 255 : 0;
+    }
+  } else {
+    final invGamma = (gamma > 0) ? (1.0 / gamma) : 1.0;
+    for (var v = 0; v < 256; v++) {
+      var t = ((v - inB) / span).clamp(0.0, 1.0);
+      if (invGamma != 1.0) {
+        t = math.pow(t, invGamma).toDouble();
+      }
+      lut[v] = (t * 255).round().clamp(0, 255);
+    }
   }
   final px = j.bytes;
   for (var i = 0; i < px.length; i += 4) {
+    if (px[i + 3] == 0) continue;
     px[i] = lut[px[i]];
     px[i + 1] = lut[px[i + 1]];
     px[i + 2] = lut[px[i + 2]];
@@ -354,6 +442,7 @@ void _colorBalance(FilterJob j) {
   final b = _p(j, 'b', 0) * 255;
   final px = j.bytes;
   for (var i = 0; i < px.length; i += 4) {
+    if (px[i + 3] == 0) continue;
     px[i] = (px[i] + r).round().clamp(0, 255);
     px[i + 1] = (px[i + 1] + g).round().clamp(0, 255);
     px[i + 2] = (px[i + 2] + b).round().clamp(0, 255);

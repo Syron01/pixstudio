@@ -23,10 +23,11 @@ class DabSprite {
     return _image ??= () async {
       final px = Uint8List(size * size * 4);
       for (var i = 0; i < size * size; i++) {
-        px[i * 4] = 255;
-        px[i * 4 + 1] = 255;
-        px[i * 4 + 2] = 255;
-        px[i * 4 + 3] = alpha[i];
+        final a = alpha[i];
+        px[i * 4] = a;
+        px[i * 4 + 1] = a;
+        px[i * 4 + 2] = a;
+        px[i * 4 + 3] = a;
       }
       final img = await decodeImageFromPixels(px, size, size, ui.PixelFormat.rgba8888);
       _cachedImage = img;
@@ -216,10 +217,20 @@ List<Dab> generateDabs(
     cum[i] = cum[i - 1] + math.sqrt(dx * dx + dy * dy);
   }
   final total = sampled.isEmpty ? 0.0 : cum.last;
+  var effFadeIn = fadeInPx;
+  var effFadeOut = fadeOutPx;
+  if (total > 0) {
+    final halfTotal = total / 2.0;
+    if (effFadeIn > halfTotal) effFadeIn = halfTotal;
+    if (effFadeOut > halfTotal) effFadeOut = halfTotal;
+  }
   // Never fade out an ultra-short tap where only <= 2 points exist and both ends fade.
   final fading = total > 0 &&
-      (fadeInPx > 0 || fadeOutPx > 0) &&
-      !(sampled.length <= 2 && fadeInPx > 0 && fadeOutPx > 0);
+      (effFadeIn > 0 || effFadeOut > 0) &&
+      !(sampled.length <= 2 && effFadeIn > 0 && effFadeOut > 0);
+  final ca = brush.erase ? 255 : ((color >> 24) & 255);
+  final colorAlpha = ca / 255.0;
+  final effectiveOpacityMul = opacityMul * colorAlpha;
   final cr = (color >> 16) & 255, cg = (color >> 8) & 255, cb = color & 255;
   final hsv = brush.colorJitter > 0 ? ColorX.rgbToHsv(cr, cg, cb) : null;
   final sprite = getSprite(brush);
@@ -229,8 +240,8 @@ List<Dab> generateDabs(
     final p = sampled[i];
     var f = 1.0;
     if (fading) {
-      if (fadeInPx > 0) f = math.min(f, cum[i] / fadeInPx);
-      if (fadeOutPx > 0) f = math.min(f, (total - cum[i]) / fadeOutPx);
+      if (effFadeIn > 0) f = math.min(f, cum[i] / effFadeIn);
+      if (effFadeOut > 0) f = math.min(f, (total - cum[i]) / effFadeOut);
       f = _smooth(f);
     }
     dabs.add(_buildDab(
@@ -238,7 +249,7 @@ List<Dab> generateDabs(
       prevSampled: i > 0 ? sampled[i - 1] : null,
       brush: brush,
       baseSize: baseSize,
-      opacityMul: opacityMul,
+      opacityMul: effectiveOpacityMul,
       cr: cr,
       cg: cg,
       cb: cb,
@@ -267,6 +278,8 @@ class StrokeDabStream {
     this.pressureGamma = 1,
     this.fadeInPx = 0,
   })  : _spacing = math.max(0.8, baseSize * brush.spacing),
+        _effectiveOpacityMul = opacityMul *
+            (brush.erase ? 1.0 : (((color >> 24) & 255) / 255.0)),
         _cr = (color >> 16) & 255,
         _cg = (color >> 8) & 255,
         _cb = color & 255,
@@ -287,6 +300,7 @@ class StrokeDabStream {
   final double fadeInPx;
 
   final double _spacing;
+  final double _effectiveOpacityMul;
   final int _cr, _cg, _cb;
   final List<double>? _hsv;
   final DabSprite _sprite;
@@ -300,7 +314,6 @@ class StrokeDabStream {
   double _prevAngle;
   int _dabIndex = 0;
   math.Random _rnd;
-  double _firstRawSize = 0.0;
 
   List<Dab> get dabs => _dabs;
 
@@ -314,7 +327,6 @@ class StrokeDabStream {
     _prevAngle = brush.angle;
     _dabIndex = 0;
     _rnd = math.Random(seed);
-    _firstRawSize = 0.0;
   }
 
   void addPoint(StrokePoint p) {
@@ -350,29 +362,14 @@ class StrokeDabStream {
       final dy = p.y - _prevResampledPt!.y;
       _cumDist += math.sqrt(dx * dx + dy * dy);
     }
-    if (_dabIndex == 1 && fadeInPx > 0 && _cumDist > 0 && _dabs.isNotEmpty) {
-      final first = _dabs[0];
-      _dabs[0] = Dab(
-        first.x,
-        first.y,
-        math.max(1.0, _firstRawSize * 0.15),
-        first.angle,
-        0.0,
-        first.r,
-        first.g,
-        first.b,
-        first.sprite,
-      );
-    }
-    final applyFade = fadeInPx > 0 && _dabIndex > 0 && _cumDist > 0;
-    final fadeFactor =
-        applyFade ? _smooth(_cumDist / fadeInPx) : 1.0;
+    final applyFade = fadeInPx > 0;
+    final fadeFactor = applyFade ? _smooth(_cumDist / fadeInPx) : 1.0;
     final dab = _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
       brush: brush,
       baseSize: baseSize,
-      opacityMul: opacityMul,
+      opacityMul: _effectiveOpacityMul,
       cr: _cr,
       cg: _cg,
       cb: _cb,
@@ -384,7 +381,6 @@ class StrokeDabStream {
       onAngle: (a) => _prevAngle = a,
       fadeFactor: fadeFactor,
       applyFade: applyFade,
-      onFirstMetrics: _dabIndex == 0 ? (sz, _) => _firstRawSize = sz : null,
     );
     _dabs.add(dab);
     _prevResampledPt = p;
@@ -398,15 +394,14 @@ class StrokeDabStream {
         : _cumDist +
             math.sqrt((p.x - _prevResampledPt!.x) * (p.x - _prevResampledPt!.x) +
                 (p.y - _prevResampledPt!.y) * (p.y - _prevResampledPt!.y));
-    final applyFade = fadeInPx > 0 && _dabIndex > 0 && dist > 0;
-    final fadeFactor =
-        applyFade ? _smooth(dist / fadeInPx) : 1.0;
+    final applyFade = fadeInPx > 0;
+    final fadeFactor = applyFade ? _smooth(dist / fadeInPx) : 1.0;
     return _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
       brush: brush,
       baseSize: baseSize,
-      opacityMul: opacityMul,
+      opacityMul: _effectiveOpacityMul,
       cr: _cr,
       cg: _cg,
       cb: _cb,
@@ -566,6 +561,14 @@ Rect stampDabs(
       brush.erase || brush.blend == PixBlend.normal;
   final isBlur = brush.blurAmount > 0;
   final isSmudge = brush.smudge > 0;
+  final isPureSmudge = brush.category == BrushCategory.smudge ||
+      brush.id.endsWith('_smudge') ||
+      brush.id.startsWith('smudge_') ||
+      brush.opacity <= 0;
+  final colorRate = isPureSmudge
+      ? 0.0
+      : ((1.0 - brush.smudge) * (brush.opacity > 0 ? brush.opacity : 1.0))
+          .clamp(0.0, 1.0);
 
   for (final d in dabs) {
     if (!isBlur && !isSmudge && d.opacity <= 0) continue;
@@ -661,22 +664,32 @@ Rect stampDabs(
           carryB = pickB;
           carryA = pickA;
         }
-      } else if (carryA <= 0) {
-        continue;
       } else {
         carryA *= (1.0 - brush.smudge).clamp(0.0, 0.92);
         if (carryA < 1e-3) {
           carryA = 0.0;
-          continue;
+          if (isPureSmudge) continue;
         }
       }
-      sr = carryR.round().clamp(0, 255);
-      sg = carryG.round().clamp(0, 255);
-      sb = carryB.round().clamp(0, 255);
+
+      if (isPureSmudge) {
+        if (carryA <= 0) continue;
+        sr = carryR.round().clamp(0, 255);
+        sg = carryG.round().clamp(0, 255);
+        sb = carryB.round().clamp(0, 255);
+      } else {
+        final sWeight = (1.0 - colorRate) * carryA;
+        final totalW = colorRate + sWeight;
+        if (totalW <= 0) continue;
+        sr = ((d.r * colorRate + carryR * sWeight) / totalW).round().clamp(0, 255);
+        sg = ((d.g * colorRate + carryG * sWeight) / totalW).round().clamp(0, 255);
+        sb = ((d.b * colorRate + carryB * sWeight) / totalW).round().clamp(0, 255);
+      }
     }
 
-    final dabOpacity =
-        isSmudge ? (d.opacity * carryA).clamp(0.0, 1.0) : d.opacity;
+    final dabOpacity = isSmudge
+        ? (isPureSmudge ? (d.opacity * carryA).clamp(0.0, 1.0) : d.opacity)
+        : d.opacity;
     final opFixed = (dabOpacity * 65536).round().clamp(0, 65536);
     if (opFixed == 0) continue;
 
@@ -771,7 +784,7 @@ Rect stampDabs(
       }
     }
   }
-  if (minX == double.infinity) return Rect.zero;
+  if (minX == double.infinity || minX > maxX || minY > maxY) return Rect.zero;
   return Rect.fromLTRB(minX, minY, maxX, maxY);
 }
 

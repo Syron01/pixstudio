@@ -92,6 +92,8 @@ class Raster {
 
   Raster clone() => Raster.fromBytes(width, height, Uint8List.fromList(bytes));
 
+  void touch() => rev++;
+
   void clear() {
     rev++;
     bytes.fillRange(0, bytes.length, 0);
@@ -167,6 +169,7 @@ class Raster {
   void blendPixelMode(int x, int y, int r, int g, int b, int a, PixBlend mode,
       {double opacity = 1}) {
     if (a == 0 || !inBounds(x, y)) return;
+    rev++;
     _blendPixelModeAt(idx(x, y), x, y, r, g, b, a, mode, opacity: opacity);
   }
 
@@ -479,20 +482,29 @@ class Raster {
   }
 
   /// Bilinear resample of this raster into [dw] x [dh].
+  ///
+  /// Out-of-bounds taps are treated as transparent black `(0, 0, 0, 0)` without
+  /// repeating edge border pixels. RGB channels are interpolated in
+  /// premultiplied space to eliminate dark halos around transparent edges.
   Raster resized(int dw, int dh) {
+    if (dw <= 0 || dh <= 0) return Raster(0, 0);
+    if (width <= 0 || height <= 0) return Raster(dw, dh);
     if (dw == width && dh == height) return clone();
     final out = Raster(dw, dh);
     final sx = width / dw, sy = height / dh;
     final x0s = Int32List(dw);
     final x1s = Int32List(dw);
+    final wx0s = Int32List(dw);
     final wx1s = Int32List(dw);
     for (var x = 0; x < dw; x++) {
       final fx = (x + 0.5) * sx - 0.5;
-      final x0 = fx.floor().clamp(0, width - 1);
-      final x1 = (x0 + 1).clamp(0, width - 1);
-      x0s[x] = x0 * 4;
-      x1s[x] = x1 * 4;
-      wx1s[x] = ((fx - x0) * 256).round().clamp(0, 256);
+      final x0 = fx.floor();
+      final x1 = x0 + 1;
+      x0s[x] = (x0 >= 0 && x0 < width) ? x0 * 4 : -1;
+      x1s[x] = (x1 >= 0 && x1 < width) ? x1 * 4 : -1;
+      final wx1 = ((fx - x0) * 256).round().clamp(0, 256);
+      wx1s[x] = wx1;
+      wx0s[x] = 256 - wx1;
     }
     final srcBytes = bytes;
     final dstBytes = out.bytes;
@@ -500,51 +512,89 @@ class Raster {
     var oi = 0;
     for (var y = 0; y < dh; y++) {
       final fy = (y + 0.5) * sy - 0.5;
-      final y0 = fy.floor().clamp(0, height - 1);
-      final y1 = (y0 + 1).clamp(0, height - 1);
+      final y0 = fy.floor();
+      final y1 = y0 + 1;
       final wy1 = ((fy - y0) * 256).round().clamp(0, 256);
       final wy0 = 256 - wy1;
-      final r0 = y0 * rowStride;
-      final r1 = y1 * rowStride;
+      final r0 = (y0 >= 0 && y0 < height) ? y0 * rowStride : -1;
+      final r1 = (y1 >= 0 && y1 < height) ? y1 * rowStride : -1;
       for (var x = 0; x < dw; x++) {
-        final i00 = r0 + x0s[x];
-        final i10 = r0 + x1s[x];
-        final i01 = r1 + x0s[x];
-        final i11 = r1 + x1s[x];
-        final a00 = srcBytes[i00 + 3];
-        final a10 = srcBytes[i10 + 3];
-        final a01 = srcBytes[i01 + 3];
-        final a11 = srcBytes[i11 + 3];
-        if ((a00 | a10 | a01 | a11) == 0) {
+        final ox0 = x0s[x];
+        final ox1 = x1s[x];
+
+        var a00 = 0, pr00 = 0, pg00 = 0, pb00 = 0;
+        if (r0 >= 0 && ox0 >= 0) {
+          final i00 = r0 + ox0;
+          a00 = srcBytes[i00 + 3];
+          if (a00 != 0) {
+            pr00 = srcBytes[i00] * a00;
+            pg00 = srcBytes[i00 + 1] * a00;
+            pb00 = srcBytes[i00 + 2] * a00;
+          }
+        }
+
+        var a10 = 0, pr10 = 0, pg10 = 0, pb10 = 0;
+        if (r0 >= 0 && ox1 >= 0) {
+          final i10 = r0 + ox1;
+          a10 = srcBytes[i10 + 3];
+          if (a10 != 0) {
+            pr10 = srcBytes[i10] * a10;
+            pg10 = srcBytes[i10 + 1] * a10;
+            pb10 = srcBytes[i10 + 2] * a10;
+          }
+        }
+
+        var a01 = 0, pr01 = 0, pg01 = 0, pb01 = 0;
+        if (r1 >= 0 && ox0 >= 0) {
+          final i01 = r1 + ox0;
+          a01 = srcBytes[i01 + 3];
+          if (a01 != 0) {
+            pr01 = srcBytes[i01] * a01;
+            pg01 = srcBytes[i01 + 1] * a01;
+            pb01 = srcBytes[i01 + 2] * a01;
+          }
+        }
+
+        var a11 = 0, pr11 = 0, pg11 = 0, pb11 = 0;
+        if (r1 >= 0 && ox1 >= 0) {
+          final i11 = r1 + ox1;
+          a11 = srcBytes[i11 + 3];
+          if (a11 != 0) {
+            pr11 = srcBytes[i11] * a11;
+            pg11 = srcBytes[i11 + 1] * a11;
+            pb11 = srcBytes[i11 + 2] * a11;
+          }
+        }
+
+        final anyA = a00 | a10 | a01 | a11;
+        if (anyA == 0) {
           oi += 4;
           continue;
         }
+
+        final wx0 = wx0s[x];
         final wx1 = wx1s[x];
-        final wx0 = 256 - wx1;
         final w00 = wx0 * wy0;
         final w10 = wx1 * wy0;
         final w01 = wx0 * wy1;
         final w11 = wx1 * wy1;
-        dstBytes[oi] = (srcBytes[i00] * w00 +
-                srcBytes[i10] * w10 +
-                srcBytes[i01] * w01 +
-                srcBytes[i11] * w11 +
-                32768) >>
-            16;
-        dstBytes[oi + 1] = (srcBytes[i00 + 1] * w00 +
-                srcBytes[i10 + 1] * w10 +
-                srcBytes[i01 + 1] * w01 +
-                srcBytes[i11 + 1] * w11 +
-                32768) >>
-            16;
-        dstBytes[oi + 2] = (srcBytes[i00 + 2] * w00 +
-                srcBytes[i10 + 2] * w10 +
-                srcBytes[i01 + 2] * w01 +
-                srcBytes[i11 + 2] * w11 +
-                32768) >>
-            16;
-        dstBytes[oi + 3] =
-            (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11 + 32768) >> 16;
+
+        final sumA = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+        final dstA = (sumA + 32768) >> 16;
+        if (dstA <= 0 || sumA <= 0) {
+          oi += 4;
+          continue;
+        }
+
+        final sumPR = pr00 * w00 + pr10 * w10 + pr01 * w01 + pr11 * w11;
+        final sumPG = pg00 * w00 + pg10 * w10 + pg01 * w01 + pg11 * w11;
+        final sumPB = pb00 * w00 + pb10 * w10 + pb01 * w01 + pb11 * w11;
+
+        final halfA = sumA >> 1;
+        dstBytes[oi] = ((sumPR + halfA) ~/ sumA).clamp(0, 255);
+        dstBytes[oi + 1] = ((sumPG + halfA) ~/ sumA).clamp(0, 255);
+        dstBytes[oi + 2] = ((sumPB + halfA) ~/ sumA).clamp(0, 255);
+        dstBytes[oi + 3] = dstA.clamp(0, 255);
         oi += 4;
       }
     }
@@ -552,6 +602,8 @@ class Raster {
   }
 
   void flip({bool horizontal = false, bool vertical = false}) {
+    if (!horizontal && !vertical) return;
+    rev++;
     if (horizontal) {
       for (var y = 0; y < height; y++) {
         for (var x = 0; x < width ~/ 2; x++) {
@@ -575,53 +627,323 @@ class Raster {
       }
     }
   }
+
+  /// Composites a list of [layers] onto this raster using unified clipping
+  /// group logic.
+  ///
+  /// For clipping runs `[base, clipped_1, ..., clipped_k]`:
+  /// - If `!base.visible`, skips the entire clipping run.
+  /// - Clones `base.raster` once into an isolated group buffer.
+  /// - For each visible clipped layer, composites it onto `group` with its
+  ///   opacity and blend mode.
+  /// - Masks `group`'s alpha by `base.raster`'s alpha (`dstIn` clipping).
+  /// - Composites `group` onto this raster with `base.opacity` and `base.blend`.
+  void compositeLayerList(
+    List<dynamic> layers, {
+    bool Function(dynamic l)? isVisible,
+    Raster? Function(dynamic l)? getRaster,
+    double Function(dynamic l)? getOpacity,
+    PixBlend Function(dynamic l)? getBlend,
+    bool Function(dynamic l)? isClipped,
+  }) {
+    if (layers.isEmpty || width <= 0 || height <= 0) return;
+    var i = 0;
+    while (i < layers.length) {
+      final base = _extractLayerData(layers[i],
+          isVisible: isVisible,
+          getRaster: getRaster,
+          getOpacity: getOpacity,
+          getBlend: getBlend,
+          isClipped: isClipped);
+
+      // Find clipping run: all contiguous layers above base with clipped == true.
+      var j = i + 1;
+      while (j < layers.length) {
+        final next = _extractLayerData(layers[j],
+            isVisible: isVisible,
+            getRaster: getRaster,
+            getOpacity: getOpacity,
+            getBlend: getBlend,
+            isClipped: isClipped);
+        if (!next.clipped) break;
+        j++;
+      }
+
+      // If !base.visible or base has no raster, skip the entire clipping run!
+      if (!base.visible || base.raster == null) {
+        i = j;
+        continue;
+      }
+
+      final baseRaster = (base.raster!.width == width && base.raster!.height == height)
+          ? base.raster!
+          : base.raster!.resized(width, height);
+
+      final hasClipped = j > i + 1;
+      if (!hasClipped) {
+        if (base.opacity > 0) {
+          composite(baseRaster, opacity: base.opacity, mode: base.blend);
+        }
+        i = j;
+        continue;
+      }
+
+      // Base has one or more clipped layers attached.
+      // Check if any clipped layer is visible.
+      var anyVisibleClipped = false;
+      for (var k = i + 1; k < j; k++) {
+        final c = _extractLayerData(layers[k],
+            isVisible: isVisible,
+            getRaster: getRaster,
+            getOpacity: getOpacity,
+            getBlend: getBlend,
+            isClipped: isClipped);
+        if (c.visible && c.raster != null && c.opacity > 0) {
+          anyVisibleClipped = true;
+          break;
+        }
+      }
+
+      if (!anyVisibleClipped) {
+        if (base.opacity > 0) {
+          composite(baseRaster, opacity: base.opacity, mode: base.blend);
+        }
+        i = j;
+        continue;
+      }
+
+      // 1. Clone base.raster once into an isolated group buffer.
+      final group = baseRaster.clone();
+
+      // 2. For each visible clipped layer, composite onto group with its opacity and blend mode.
+      for (var k = i + 1; k < j; k++) {
+        final c = _extractLayerData(layers[k],
+            isVisible: isVisible,
+            getRaster: getRaster,
+            getOpacity: getOpacity,
+            getBlend: getBlend,
+            isClipped: isClipped);
+        if (!c.visible || c.raster == null || c.opacity <= 0) continue;
+
+        final cRaster = (c.raster!.width == width && c.raster!.height == height)
+            ? c.raster!
+            : c.raster!.resized(width, height);
+
+        group.composite(cRaster, opacity: c.opacity, mode: c.blend);
+      }
+
+      // 3. Mask group's alpha by base.raster's alpha (dstIn clipping).
+      final gb = group.bytes;
+      final bb = baseRaster.bytes;
+      final len = gb.length;
+      for (var p = 3; p < len; p += 4) {
+        final t = gb[p] * bb[p] + 128;
+        gb[p] = (t + (t >> 8)) >> 8;
+      }
+
+      // 4. Composite group onto this raster with base.opacity and base.blend.
+      if (base.opacity > 0) {
+        composite(group, opacity: base.opacity, mode: base.blend);
+      }
+
+      i = j;
+    }
+  }
+}
+
+/// Composites [layers] into a new [Raster] using unified clipping-group logic.
+///
+/// Handles arbitrary layer representations (e.g. `PaintLayer`, records, custom
+/// jobs) extracting `raster`, `opacity`, `blend`/`mode`, `visible`, and `clipped`.
+/// If [width] and [height] are omitted, dimensions are inferred from the first
+/// layer containing a non-null raster.
+///
+/// Correctly handles:
+/// - Single composite pass (no double-compositing of base layers).
+/// - Hidden base layers (skips the entire clipping run).
+/// - Chained clipping masks (`A <- B <- C`).
+Raster compositeLayers(
+  List<dynamic> layers, {
+  int? width,
+  int? height,
+  bool white = false,
+  bool Function(dynamic l)? isVisible,
+  Raster? Function(dynamic l)? getRaster,
+  double Function(dynamic l)? getOpacity,
+  PixBlend Function(dynamic l)? getBlend,
+  bool Function(dynamic l)? isClipped,
+}) {
+  int w = width ?? 0;
+  int h = height ?? 0;
+  if (w <= 0 || h <= 0) {
+    for (final l in layers) {
+      final data = _extractLayerData(l,
+          isVisible: isVisible,
+          getRaster: getRaster,
+          getOpacity: getOpacity,
+          getBlend: getBlend,
+          isClipped: isClipped);
+      if (data.raster != null) {
+        if (w <= 0) w = data.raster!.width;
+        if (h <= 0) h = data.raster!.height;
+        break;
+      }
+    }
+  }
+  if (w <= 0) w = 1;
+  if (h <= 0) h = 1;
+
+  final out = Raster(w, h);
+  if (white) {
+    out.bytes.fillRange(0, out.bytes.length, 255);
+  }
+  out.compositeLayerList(
+    layers,
+    isVisible: isVisible,
+    getRaster: getRaster,
+    getOpacity: getOpacity,
+    getBlend: getBlend,
+    isClipped: isClipped,
+  );
+  return out;
 }
 
 /// Composites [layers] at downsampled [targetW] x [targetH] resolution by
 /// resampling each visible layer before blending, avoiding full-resolution
 /// compositing work for thumbnails and timelapse frames.
+///
+/// Uses the canonical [compositeLayers] unified clipping-group logic.
 Raster compositeScaled(
-  List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>
-      layers,
+  List<dynamic> layers,
   int targetW,
   int targetH, {
   bool white = false,
 }) {
-  final out = Raster(targetW, targetH);
-  if (white) {
-    out.bytes.fillRange(0, out.bytes.length, 255);
+  return compositeLayers(
+    layers,
+    width: targetW,
+    height: targetH,
+    white: white,
+  );
+}
+
+({
+  Raster? raster,
+  double opacity,
+  PixBlend blend,
+  bool visible,
+  bool clipped,
+}) _extractLayerData(
+  dynamic l, {
+  bool Function(dynamic l)? isVisible,
+  Raster? Function(dynamic l)? getRaster,
+  double Function(dynamic l)? getOpacity,
+  PixBlend Function(dynamic l)? getBlend,
+  bool Function(dynamic l)? isClipped,
+}) {
+  if (l == null) {
+    return (
+      raster: null,
+      opacity: 0.0,
+      blend: PixBlend.normal,
+      visible: false,
+      clipped: false,
+    );
   }
-  Raster? prevScaled;
-  for (var i = 0; i < layers.length; i++) {
-    final l = layers[i];
-    if (!l.visible) {
-      prevScaled = null;
-      continue;
+
+  Raster? r = getRaster != null ? getRaster(l) : null;
+  double? op = getOpacity != null ? getOpacity(l) : null;
+  PixBlend? b = getBlend != null ? getBlend(l) : null;
+  bool? vis = isVisible != null ? isVisible(l) : null;
+  bool? clip = isClipped != null ? isClipped(l) : null;
+
+  if (l is ({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})) {
+    r ??= l.raster;
+    op ??= l.opacity;
+    b ??= l.mode;
+    vis ??= l.visible;
+    clip ??= l.clipped;
+  } else if (l is ({Raster? raster, double opacity, PixBlend mode, bool visible, bool clipped})) {
+    r ??= l.raster;
+    op ??= l.opacity;
+    b ??= l.mode;
+    vis ??= l.visible;
+    clip ??= l.clipped;
+  } else if (l is ({Raster raster, double opacity, PixBlend blend, bool visible, bool clipped})) {
+    r ??= l.raster;
+    op ??= l.opacity;
+    b ??= l.blend;
+    vis ??= l.visible;
+    clip ??= l.clipped;
+  } else if (l is ({Raster? raster, double opacity, PixBlend blend, bool visible, bool clipped})) {
+    r ??= l.raster;
+    op ??= l.opacity;
+    b ??= l.blend;
+    vis ??= l.visible;
+    clip ??= l.clipped;
+  } else if (l is Map) {
+    r ??= l['raster'] as Raster?;
+    op ??= (l['opacity'] as num?)?.toDouble();
+    final rawBlend = l['blend'] ?? l['mode'];
+    if (rawBlend is PixBlend) {
+      b ??= rawBlend;
+    } else if (rawBlend is int && rawBlend >= 0 && rawBlend < PixBlend.values.length) {
+      b ??= PixBlend.values[rawBlend];
     }
-    final scaled = (l.raster.width == targetW && l.raster.height == targetH)
-        ? l.raster
-        : l.raster.resized(targetW, targetH);
-    if (l.clipped && i > 0) {
-      final below = prevScaled ??
-          (layers[i - 1].raster.width == targetW &&
-                  layers[i - 1].raster.height == targetH
-              ? layers[i - 1].raster
-              : layers[i - 1].raster.resized(targetW, targetH));
-      final tmp = below.clone();
-      tmp.composite(scaled, opacity: l.opacity, mode: l.mode);
-      final tb = tmp.bytes;
-      final bb = below.bytes;
-      for (var p = 3; p < tb.length; p += 4) {
-        final t = tb[p] * bb[p] + 128;
-        tb[p] = (t + (t >> 8)) >> 8;
+    vis ??= l['visible'] as bool?;
+    clip ??= l['clipped'] as bool?;
+  } else if (l is Raster) {
+    r ??= l;
+  } else {
+    if (r == null) {
+      try {
+        r = l.raster as Raster?;
+      } catch (_) {}
+    }
+    if (op == null) {
+      try {
+        op = (l.opacity as num).toDouble();
+      } catch (_) {}
+    }
+    if (b == null) {
+      try {
+        final raw = l.blend;
+        if (raw is PixBlend) {
+          b = raw;
+        } else if (raw is int && raw >= 0 && raw < PixBlend.values.length) {
+          b = PixBlend.values[raw];
+        }
+      } catch (_) {}
+      if (b == null) {
+        try {
+          final raw = l.mode;
+          if (raw is PixBlend) {
+            b = raw;
+          } else if (raw is int && raw >= 0 && raw < PixBlend.values.length) {
+            b = PixBlend.values[raw];
+          }
+        } catch (_) {}
       }
-      out.composite(tmp);
-    } else {
-      out.composite(scaled, opacity: l.opacity, mode: l.mode);
     }
-    prevScaled = scaled;
+    if (vis == null) {
+      try {
+        vis = l.visible as bool;
+      } catch (_) {}
+    }
+    if (clip == null) {
+      try {
+        clip = l.clipped as bool;
+      } catch (_) {}
+    }
   }
-  return out;
+
+  return (
+    raster: r,
+    opacity: op ?? 1.0,
+    blend: b ?? PixBlend.normal,
+    visible: vis ?? true,
+    clipped: clip ?? false,
+  );
 }
 
 Future<ui.Image> decodeImageFromPixels(

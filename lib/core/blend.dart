@@ -42,9 +42,9 @@ enum PixBlend {
 ///
 /// Flutter has no native linear / vivid / pin / hard mix / subtract / divide /
 /// darker-lighter color modes, so those map to the nearest native mode here.
-/// Exact results come from [blendChannels] (the CPU compositor). Dissolve and
-/// Behind are compositing behaviours, not blend functions, and preview as
-/// normal.
+/// Exact results come from [blendChannels] (the CPU compositor). Dissolve is a
+/// compositing behaviour and previews as normal. Behind paints behind existing
+/// pixels ([ui.BlendMode.dstOver]).
 const Map<PixBlend, ui.BlendMode> pixBlendToUi = {
   PixBlend.normal: ui.BlendMode.srcOver,
   PixBlend.multiply: ui.BlendMode.multiply,
@@ -73,7 +73,7 @@ const Map<PixBlend, ui.BlendMode> pixBlendToUi = {
   PixBlend.subtract: ui.BlendMode.difference,
   PixBlend.divide: ui.BlendMode.colorDodge,
   PixBlend.dissolve: ui.BlendMode.srcOver,
-  PixBlend.behind: ui.BlendMode.srcOver,
+  PixBlend.behind: ui.BlendMode.dstOver,
 };
 
 double _clamp01(double x) => x < 0 ? 0 : (x > 1 ? 1 : x);

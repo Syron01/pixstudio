@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 50" width="60" height="50">
+  <defs>
+    <radialGradient id="noseGrad" cx="38%" cy="28%" r="65%">
+      <stop offset="0%" stop-color="#FFA885"/>
+      <stop offset="50%" stop-color="#E86C45"/>
+      <stop offset="100%" stop-color="#A83918"/>
+    </radialGradient>
+    <radialGradient id="noseShine" cx="35%" cy="25%" r="40%">
+      <stop offset="0%" stop-color="#FFF" stop-opacity="0.75"/>
+      <stop offset="100%" stop-color="#FFA885" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="noseShadow"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#5E1C0A" flood-opacity="0.45"/></filter>
+  </defs>
+  <!-- Giant doughy potato nose -->
+  <path d="M 16 26 C 10 32, 12 44, 26 46 C 36 47, 44 47, 48 42 C 54 36, 52 24, 42 20 C 34 16, 22 18, 16 26 Z" fill="url(#noseGrad)" filter="url(#noseShadow)"/>
+  <!-- Shine -->
+  <ellipse cx="28" cy="26" rx="8" ry="6" fill="url(#noseShine)"/>
+  <!-- Nostrils -->
+  <ellipse cx="22" cy="40" rx="3.5" ry="2" fill="#751F06" transform="rotate(-15 22 40)"/>
+  <ellipse cx="40" cy="38" rx="3.5" ry="2" fill="#751F06" transform="rotate(15 40 38)"/>
+  <!-- Cute little wart/freckle -->
+  <circle cx="34" cy="22" r="1.5" fill="#8C2508"/>
+</svg>

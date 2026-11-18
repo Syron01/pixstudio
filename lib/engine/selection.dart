@@ -55,6 +55,7 @@ Raster polygonMask(int w, int h, List<Offset> pts) {
     }
     xs.sort();
     for (var k = 0; k + 1 < xs.length; k += 2) {
+      if (xs[k + 1] < 0 || xs[k] > w - 1) continue;
       final x0 = xs[k].ceil().clamp(0, w - 1);
       final x1 = xs[k + 1].floor().clamp(0, w - 1);
       for (var x = x0; x <= x1; x++) {
@@ -80,10 +81,12 @@ Raster wandMask(Raster composite, int x, int y, int tolerance) {
 
   bool matches(int p) {
     final i = p * 4;
+    final a = px[i + 3];
+    if (a == 0 && ta == 0) return true;
     return (px[i] - tr).abs() <= tolerance &&
         (px[i + 1] - tg).abs() <= tolerance &&
         (px[i + 2] - tb).abs() <= tolerance &&
-        (px[i + 3] - ta).abs() <= tolerance;
+        (a - ta).abs() <= tolerance;
   }
 
   final state = Uint8List(w * h); // 0 = unvisited, 1 = filled, 2 = queued

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 140" width="120" height="140">
+  <defs>
+    <radialGradient id="bodyBlue" cx="38%" cy="30%" r="65%">
+      <stop offset="0%" stop-color="#70AAFF"/>
+      <stop offset="45%" stop-color="#2255E6"/>
+      <stop offset="100%" stop-color="#0A2AA8"/>
+    </radialGradient>
+    <radialGradient id="shineBlue" cx="30%" cy="22%" r="40%">
+      <stop offset="0%" stop-color="#AACCFF" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#5588FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadowBlue" cx="50%" cy="100%" r="50%">
+      <stop offset="0%" stop-color="#000A33" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#000A33" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="eyeGradB" cx="35%" cy="30%" r="60%">
+      <stop offset="0%" stop-color="#2A2A2A"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <radialGradient id="eyeShineB" cx="30%" cy="25%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softBlurB">
+      <feGaussianBlur stdDeviation="1.5"/>
+    </filter>
+    <filter id="dropShadowB">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#001480" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="60" cy="136" rx="32" ry="6" fill="#000A33" opacity="0.18" filter="url(#softBlurB)"/>
+
+  <!-- LEFT LEG -->
+  <rect x="34" y="102" width="16" height="22" rx="8" fill="url(#bodyBlue)" filter="url(#dropShadowB)"/>
+  <ellipse cx="42" cy="122" rx="10" ry="6" fill="#1040C0"/>
+  <ellipse cx="42" cy="124" rx="11" ry="5" fill="#0A30A0"/>
+
+  <!-- RIGHT LEG -->
+  <rect x="70" y="102" width="16" height="22" rx="8" fill="url(#bodyBlue)" filter="url(#dropShadowB)"/>
+  <ellipse cx="78" cy="122" rx="10" ry="6" fill="#1040C0"/>
+  <ellipse cx="78" cy="124" rx="11" ry="5" fill="#0A30A0"/>
+
+  <!-- LEFT ARM -->
+  <rect x="12" y="58" width="22" height="14" rx="7" fill="url(#bodyBlue)" transform="rotate(-15 23 65)" filter="url(#dropShadowB)"/>
+  <ellipse cx="16" cy="64" rx="6" ry="8" fill="#0A30A0" transform="rotate(-15 16 64)"/>
+
+  <!-- RIGHT ARM -->
+  <rect x="86" y="58" width="22" height="14" rx="7" fill="url(#bodyBlue)" transform="rotate(15 97 65)" filter="url(#dropShadowB)"/>
+  <ellipse cx="104" cy="64" rx="6" ry="8" fill="#0A30A0" transform="rotate(15 104 64)"/>
+
+  <!-- BODY -->
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#bodyBlue)" filter="url(#dropShadowB)"/>
+  <ellipse cx="60" cy="104" rx="34" ry="10" fill="url(#shadowBlue)"/>
+
+  <!-- Clay texture -->
+  <ellipse cx="38" cy="48" rx="8" ry="6" fill="#3360E8" opacity="0.3"/>
+  <ellipse cx="82" cy="52" rx="6" ry="5" fill="#0A2080" opacity="0.2"/>
+  <ellipse cx="55" cy="38" rx="5" ry="4" fill="#70AAFF" opacity="0.25"/>
+
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#shineBlue)"/>
+
+  <!-- EYES -->
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <ellipse cx="45" cy="69" rx="6" ry="6.5" fill="url(#eyeGradB)"/>
+  <ellipse cx="43" cy="66" rx="2.5" ry="2" fill="url(#eyeShineB)"/>
+  <ellipse cx="47" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <ellipse cx="77" cy="69" rx="6" ry="6.5" fill="url(#eyeGradB)"/>
+  <ellipse cx="75" cy="66" rx="2.5" ry="2" fill="url(#eyeShineB)"/>
+  <ellipse cx="79" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <!-- MOUTH -->
+  <path d="M 48 86 Q 60 96 72 86" fill="none" stroke="#001480" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Cheek blush -->
+  <ellipse cx="34" cy="80" rx="8" ry="5" fill="#99BBFF" opacity="0.4"/>
+  <ellipse cx="86" cy="80" rx="8" ry="5" fill="#99BBFF" opacity="0.4"/>
+</svg>

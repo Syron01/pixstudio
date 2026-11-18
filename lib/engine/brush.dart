@@ -77,9 +77,12 @@ class BrushDef {
   BrushDef copyWith({
     String? id,
     String? name,
+    BrushCategory? category,
+    TipShape? tip,
     double? spacing,
     double? hardness,
     double? opacity,
+    double? flow,
     double? sizeJitter,
     double? opacityJitter,
     double? angleJitter,
@@ -102,12 +105,12 @@ class BrushDef {
       BrushDef(
         id: id ?? this.id,
         name: name ?? this.name,
-        category: category,
-        tip: tip,
+        category: category ?? this.category,
+        tip: tip ?? this.tip,
         spacing: spacing ?? this.spacing,
         hardness: hardness ?? this.hardness,
         opacity: opacity ?? this.opacity,
-        flow: flow,
+        flow: flow ?? this.flow,
         sizeJitter: sizeJitter ?? this.sizeJitter,
         opacityJitter: opacityJitter ?? this.opacityJitter,
         angleJitter: angleJitter ?? this.angleJitter,
@@ -127,6 +130,105 @@ class BrushDef {
         erase: erase ?? this.erase,
         colorJitter: colorJitter ?? this.colorJitter,
       );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'category': category.name,
+        'tip': tip.name,
+        'spacing': spacing,
+        'hardness': hardness,
+        'opacity': opacity,
+        'flow': flow,
+        'sizeJitter': sizeJitter,
+        'opacityJitter': opacityJitter,
+        'angleJitter': angleJitter,
+        'scatter': scatter,
+        'aspect': aspect,
+        'angle': angle,
+        'followDirection': followDirection,
+        'pressureSize': pressureSize,
+        'pressureOpacity': pressureOpacity,
+        'minSizeRatio': minSizeRatio,
+        'smudge': smudge,
+        'blurAmount': blurAmount,
+        'texture': texture,
+        'textureScale': textureScale,
+        'edgeDarken': edgeDarken,
+        'blend': blend.name,
+        'erase': erase,
+        'colorJitter': colorJitter,
+      };
+
+  factory BrushDef.fromJson(Map<String, dynamic> j) {
+    BrushCategory parseCategory(dynamic v) {
+      if (v is int && v >= 0 && v < BrushCategory.values.length) {
+        return BrushCategory.values[v];
+      }
+      if (v is String) {
+        for (final c in BrushCategory.values) {
+          if (c.name == v) return c;
+        }
+      }
+      return BrushCategory.pen;
+    }
+
+    TipShape parseTip(dynamic v) {
+      if (v is int && v >= 0 && v < TipShape.values.length) {
+        return TipShape.values[v];
+      }
+      if (v is String) {
+        for (final t in TipShape.values) {
+          if (t.name == v) return t;
+        }
+      }
+      return TipShape.round;
+    }
+
+    PixBlend parseBlend(dynamic v) {
+      if (v is int && v >= 0 && v < PixBlend.values.length) {
+        return PixBlend.values[v];
+      }
+      if (v is String) {
+        for (final b in PixBlend.values) {
+          if (b.name == v) return b;
+        }
+      }
+      return PixBlend.normal;
+    }
+
+    return BrushDef(
+      id: (j['id'] as String?) ?? '',
+      name: (j['name'] as String?) ?? '',
+      category: parseCategory(j['category']),
+      tip: parseTip(j['tip']),
+      spacing: (j['spacing'] as num?)?.toDouble() ?? 0.05,
+      hardness: (j['hardness'] as num?)?.toDouble() ?? 0.85,
+      opacity: (j['opacity'] as num?)?.toDouble() ?? 1.0,
+      flow: (j['flow'] as num?)?.toDouble() ?? 1.0,
+      sizeJitter: (j['sizeJitter'] as num?)?.toDouble() ?? 0.0,
+      opacityJitter: (j['opacityJitter'] as num?)?.toDouble() ?? 0.0,
+      angleJitter: (j['angleJitter'] as num?)?.toDouble() ?? 0.0,
+      scatter: (j['scatter'] as num?)?.toDouble() ?? 0.0,
+      aspect: (j['aspect'] as num?)?.toDouble() ?? 1.0,
+      angle: (j['angle'] as num?)?.toDouble() ?? 0.0,
+      followDirection: (j['followDirection'] as bool?) ?? false,
+      pressureSize: (j['pressureSize'] as bool?) ?? true,
+      pressureOpacity: (j['pressureOpacity'] as bool?) ?? false,
+      minSizeRatio: (j['minSizeRatio'] as num?)?.toDouble() ?? 0.25,
+      smudge: (j['smudge'] as num?)?.toDouble() ?? 0.0,
+      blurAmount: (j['blurAmount'] as num?)?.toDouble() ?? 0.0,
+      texture: (j['texture'] as num?)?.toDouble() ?? 0.0,
+      textureScale: (j['textureScale'] as num?)?.toDouble() ?? 6.0,
+      edgeDarken: (j['edgeDarken'] as num?)?.toDouble() ?? 0.0,
+      blend: parseBlend(j['blend']),
+      erase: (j['erase'] as bool?) ?? false,
+      colorJitter: (j['colorJitter'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+
+  Map<String, dynamic> toMap() => toJson();
+  factory BrushDef.fromMap(Map<String, dynamic> map) => BrushDef.fromJson(map);
 }
 
 const _pen = BrushCategory.pen;

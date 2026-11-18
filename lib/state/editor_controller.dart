@@ -86,12 +86,19 @@ class EditorController extends ChangeNotifier {
     required this.doc,
     required this.projectId,
     required this.store,
-  });
+    int? undoBudgetBytes,
+    int? undoBudgetMB,
+  }) : undo = UndoStack(
+          budgetBytes: undoBudgetBytes ??
+              (undoBudgetMB != null
+                  ? undoBudgetMB * 1024 * 1024
+                  : 768 * 1024 * 1024),
+        );
 
   final PaintDocument doc;
   final String projectId;
   final ProjectStore store;
-  final UndoStack undo = UndoStack();
+  final UndoStack undo;
 
   /// Pre-edit state of the open layer-property group, or null.
   UndoEntry? _layerPropsGroup;
@@ -210,9 +217,11 @@ class EditorController extends ChangeNotifier {
   bool _timelapseBusy = false;
   bool _dirty = false;
   bool _disposed = false;
-  Future<void> _saveChain = Future.value();
+  Future<bool> _saveChain = Future.value(true);
   bool _strokeActive = false;
   bool _moveChanged = false;
+  Uint8List? _moveOriginalBytes;
+  String? _moveLayerId;
   final List<StrokePoint> _pts = [];
   final List<StrokePoint> _raw = [];
   late Stabilizer _stab;
@@ -424,6 +433,8 @@ class EditorController extends ChangeNotifier {
           toast('Layer is locked');
           return;
         }
+        _moveOriginalBytes = Uint8List.fromList(doc.activeLayer.raster.bytes);
+        _moveLayerId = doc.activeLayer.id;
         undo.push(UndoStack.capture(doc, changedLayers: [doc.activeLayer.id]));
         _moveLast = canvas;
         _moveChanged = false;
@@ -588,15 +599,23 @@ class EditorController extends ChangeNotifier {
           notify();
         }
         _moveChanged = false;
+        _moveOriginalBytes = null;
+        _moveLayerId = null;
       case ToolType.select:
         _commitSelect(canvas);
       case ToolType.shape:
         final r = liveShape;
-        liveShape = null;
         if (r != null && (r.width > 1 || r.height > 1)) {
-          await _commitShape(r);
+          try {
+            await _commitShape(r);
+          } finally {
+            liveShape = null;
+            notify();
+          }
+        } else {
+          liveShape = null;
+          notify();
         }
-        notify();
       default:
         break;
     }
@@ -625,9 +644,20 @@ class EditorController extends ChangeNotifier {
 
   void cancelStroke() {
     if (tool == ToolType.move && _strokeActive) {
+      if (_moveChanged && _moveOriginalBytes != null && _moveLayerId != null) {
+        for (final l in doc.layers) {
+          if (l.id == _moveLayerId) {
+            l.raster.bytes.setAll(0, _moveOriginalBytes!);
+            l.bump();
+            break;
+          }
+        }
+      }
       undo.discardLast();
-      _moveChanged = false;
     }
+    _moveChanged = false;
+    _moveOriginalBytes = null;
+    _moveLayerId = null;
     _strokeActive = false;
     _pts.clear();
     _raw.clear();
@@ -932,7 +962,9 @@ class EditorController extends ChangeNotifier {
         antialias: fillAntialias,
         expansion: fillExpansion.clamp(-10, 10));
     final mask = await compute(fillMask, job);
-    if (mask.isEmpty || _disposed) return;
+    if (mask.isEmpty || _disposed || layer != doc.activeLayer || layer.locked) {
+      return;
+    }
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     final sel = selection;
     final argb = color.toARGB32();
@@ -945,10 +977,33 @@ class EditorController extends ChangeNotifier {
       if (a == 0) continue;
       if (sel != null) a = a * sel.bytes[p * 4 + 3] ~/ 255;
       if (a == 0) continue;
-      if (layer.alphaLock && raster.bytes[p * 4 + 3] == 0) continue;
+      final px = p % doc.width;
+      final py = p ~/ doc.width;
+      final idx = (py * doc.width + px) * 4;
+      final da = raster.bytes[idx + 3];
+      if (layer.alphaLock && da == 0) continue;
       final alpha = a * fa ~/ 255;
       if (alpha == 0) continue;
-      raster.blendPixel(p % doc.width, p ~/ doc.width, fr, fg, fb, alpha);
+      if (layer.alphaLock) {
+        // Strictly preserve destination alpha: do NOT increase alpha on semi-transparent pixels!
+        final sa = alpha;
+        if (sa == 255) {
+          raster.bytes[idx] = fr;
+          raster.bytes[idx + 1] = fg;
+          raster.bytes[idx + 2] = fb;
+        } else {
+          final invSa = 255 - sa;
+          final t0 = fr * sa + raster.bytes[idx] * invSa + 128;
+          final t1 = fg * sa + raster.bytes[idx + 1] * invSa + 128;
+          final t2 = fb * sa + raster.bytes[idx + 2] * invSa + 128;
+          raster.bytes[idx] = (t0 + (t0 >> 8)) >> 8;
+          raster.bytes[idx + 1] = (t1 + (t1 >> 8)) >> 8;
+          raster.bytes[idx + 2] = (t2 + (t2 >> 8)) >> 8;
+        }
+        // Destination alpha raster.bytes[idx + 3] is strictly preserved!
+      } else {
+        raster.blendPixel(px, py, fr, fg, fb, alpha);
+      }
     }
     layer.bump();
     _afterCommit();
@@ -1160,6 +1215,7 @@ class EditorController extends ChangeNotifier {
 
   // ---------- transform ----------
   void beginTransform() {
+    if (_strokeActive) cancelStroke();
     final layer = doc.activeLayer;
     if (layer.locked) {
       toast('Layer is locked');
@@ -1321,11 +1377,60 @@ class EditorController extends ChangeNotifier {
   Raster? get transformSource => _transformSource;
   Rect get transformBounds => _transformBounds;
 
+  void _compositeWithAlphaLock(
+    Raster dst,
+    Raster src, {
+    Raster? mask,
+    required bool alphaLock,
+  }) {
+    if (!alphaLock) {
+      dst.composite(src, mask: mask);
+      return;
+    }
+    final dstBytes = dst.bytes;
+    final srcBytes = src.bytes;
+    final maskBytes = mask?.bytes;
+    final len = dstBytes.length;
+    for (var i = 0; i < len; i += 4) {
+      final da = dstBytes[i + 3];
+      if (da == 0) continue;
+      var sa = srcBytes[i + 3];
+      if (sa == 0) continue;
+      if (maskBytes != null) {
+        final ma = maskBytes[i + 3];
+        if (ma == 0) continue;
+        final t = sa * ma + 128;
+        sa = (t + (t >> 8)) >> 8;
+        if (sa == 0) continue;
+      }
+      final sr = srcBytes[i];
+      final sg = srcBytes[i + 1];
+      final sb = srcBytes[i + 2];
+      if (sa == 255) {
+        dstBytes[i] = sr;
+        dstBytes[i + 1] = sg;
+        dstBytes[i + 2] = sb;
+      } else {
+        final invSa = 255 - sa;
+        final t0 = sr * sa + dstBytes[i] * invSa + 128;
+        final t1 = sg * sa + dstBytes[i + 1] * invSa + 128;
+        final t2 = sb * sa + dstBytes[i + 2] * invSa + 128;
+        dstBytes[i] = (t0 + (t0 >> 8)) >> 8;
+        dstBytes[i + 1] = (t1 + (t1 >> 8)) >> 8;
+        dstBytes[i + 2] = (t2 + (t2 >> 8)) >> 8;
+      }
+      // dstBytes[i + 3] (destination alpha) is preserved
+    }
+  }
+
   // ---------- shapes & text ----------
   Future<void> _commitShape(Rect r) async {
-    final layer = doc.activeLayer;
+    final layerIndex = doc.frame.activeIndex;
+    if (layerIndex < 0 || layerIndex >= doc.layers.length) return;
+    final layer = doc.layers[layerIndex];
     if (layer.locked) return;
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    final imgW = doc.width;
+    final imgH = doc.height;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final paint = Paint()
@@ -1358,14 +1463,24 @@ class EditorController extends ChangeNotifier {
         path.close();
         canvas.drawPath(path, paint);
     }
-    final image = await recorder.endRecording().toImage(
-        doc.width, doc.height);
-    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final image = await recorder.endRecording().toImage(imgW, imgH);
+    final data =
+        await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
     image.dispose();
     if (data == null) return;
+    if (_disposed ||
+        layerIndex >= doc.layers.length ||
+        doc.layers[layerIndex] != layer ||
+        layer.locked ||
+        imgW != doc.width ||
+        imgH != doc.height) {
+      return;
+    }
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     final shapeRaster =
         Raster.fromBytes(doc.width, doc.height, data.buffer.asUint8List());
-    layer.raster.composite(shapeRaster, mask: selection);
+    _compositeWithAlphaLock(layer.raster, shapeRaster,
+        mask: selection, alphaLock: layer.alphaLock);
     layer.bump();
     _afterCommit();
   }
@@ -1380,9 +1495,12 @@ class EditorController extends ChangeNotifier {
     Color? stickyColor,
   }) async {
     if (text.isEmpty) return;
-    final layer = doc.activeLayer;
+    final layerIndex = doc.frame.activeIndex;
+    if (layerIndex < 0 || layerIndex >= doc.layers.length) return;
+    final layer = doc.layers[layerIndex];
     if (layer.locked) return;
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    final imgW = doc.width;
+    final imgH = doc.height;
     final tp = TextPainter(
       text: TextSpan(
         text: text,
@@ -1427,13 +1545,24 @@ class EditorController extends ChangeNotifier {
     } else {
       tp.paint(canvas, at);
     }
-    final image = await recorder.endRecording().toImage(doc.width, doc.height);
-    final data = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
+    final image = await recorder.endRecording().toImage(imgW, imgH);
+    final data =
+        await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
     image.dispose();
     if (data == null) return;
-    layer.raster.composite(
-        Raster.fromBytes(doc.width, doc.height, data.buffer.asUint8List()),
-        mask: selection);
+    if (_disposed ||
+        layerIndex >= doc.layers.length ||
+        doc.layers[layerIndex] != layer ||
+        layer.locked ||
+        imgW != doc.width ||
+        imgH != doc.height) {
+      return;
+    }
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+    final textRaster =
+        Raster.fromBytes(doc.width, doc.height, data.buffer.asUint8List());
+    _compositeWithAlphaLock(layer.raster, textRaster,
+        mask: selection, alphaLock: layer.alphaLock);
     layer.bump();
     _afterCommit();
   }
@@ -1445,21 +1574,37 @@ class EditorController extends ChangeNotifier {
       toast('Layer is locked');
       return;
     }
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     final job = FilterJob(Uint8List.fromList(layer.raster.bytes), doc.width,
         doc.height, name, params);
     final out = await compute(runFilter, job);
+    if (_disposed || layer != doc.activeLayer || layer.locked) return;
+    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     if (selection != null) {
+      final selBytes = selection!.bytes;
       for (var i = 0; i < out.length; i += 4) {
-        final m = selection!.bytes[i + 3] / 255;
-        for (var c = 0; c < 4; c++) {
+        final da = layer.raster.bytes[i + 3];
+        if (layer.alphaLock && da == 0) continue;
+        final m = selBytes[i + 3] / 255.0;
+        if (m == 0) continue;
+        final channels = layer.alphaLock ? 3 : 4;
+        for (var c = 0; c < channels; c++) {
           layer.raster.bytes[i + c] = (out[i + c] * m +
-                  layer.raster.bytes[i + c] * (1 - m))
+                  layer.raster.bytes[i + c] * (1.0 - m))
               .round();
         }
       }
     } else {
-      layer.raster.bytes.setAll(0, out);
+      if (layer.alphaLock) {
+        for (var i = 0; i < out.length; i += 4) {
+          final da = layer.raster.bytes[i + 3];
+          if (da == 0) continue;
+          layer.raster.bytes[i] = out[i];
+          layer.raster.bytes[i + 1] = out[i + 1];
+          layer.raster.bytes[i + 2] = out[i + 2];
+        }
+      } else {
+        layer.raster.bytes.setAll(0, out);
+      }
     }
     layer.bump();
     _afterCommit();
@@ -1469,6 +1614,9 @@ class EditorController extends ChangeNotifier {
   void _structureUndo() => undo.push(UndoStack.capture(doc, changedLayers: []));
 
   void addLayer() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     _structureUndo();
     final f = doc.frame;
     final l = PaintLayer(
@@ -1481,6 +1629,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void deleteLayer() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     final f = doc.frame;
     if (f.layers.length <= 1) {
       toast('Keep at least one layer');
@@ -1493,6 +1644,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void duplicateLayer() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     _structureUndo();
     final f = doc.frame;
     final src = f.active;
@@ -1513,6 +1667,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void mergeDown() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     final f = doc.frame;
     if (f.activeIndex == 0) {
       toast('No layer below');
@@ -1530,6 +1687,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void flatten() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     undo.push(UndoStack.capture(doc));
     final comp = composite();
     final f = doc.frame;
@@ -1544,6 +1704,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void moveLayer(int from, int to) {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     final f = doc.frame;
     if (from == to) return;
     _structureUndo();
@@ -1554,6 +1717,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void setActiveLayer(int i) {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     doc.frame.activeIndex = i.clamp(0, doc.layers.length - 1);
     notify();
   }
@@ -1594,6 +1760,8 @@ class EditorController extends ChangeNotifier {
   /// Makes the active layer fully transparent. Undoable. Locked layers are
   /// left alone.
   void clearLayer() {
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     final layer = doc.activeLayer;
     if (layer.locked) {
       toast('Layer is locked');
@@ -1611,6 +1779,8 @@ class EditorController extends ChangeNotifier {
 
   /// Mirrors the active layer's pixels. Undoable; locked layers are skipped.
   void flipLayer({bool horizontal = true}) {
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     final layer = doc.activeLayer;
     if (layer.locked) {
       toast('Layer is locked');
@@ -1622,12 +1792,16 @@ class EditorController extends ChangeNotifier {
     _afterCommit();
   }
 
-  /// Mirrors every layer of the current frame (canvas flip). Undoable.
+  /// Mirrors every layer of all frames (canvas flip). Undoable.
   void flipCanvas({bool horizontal = true}) {
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     undo.push(UndoStack.capture(doc));
-    for (final l in doc.layers) {
-      l.raster.flip(horizontal: horizontal, vertical: !horizontal);
-      l.bump();
+    for (final f in doc.frames) {
+      for (final l in f.layers) {
+        l.raster.flip(horizontal: horizontal, vertical: !horizontal);
+        l.bump();
+      }
     }
     _afterCommit();
   }
@@ -1645,6 +1819,7 @@ class EditorController extends ChangeNotifier {
     final oldW = doc.width;
     final oldH = doc.height;
     if (newW == oldW && newH == oldH) return;
+    if (_strokeActive) cancelStroke();
     if (transforming) cancelTransform();
     undo.push(UndoStack.capture(doc, changedLayers: const []));
     final dx = ((newW - oldW) * (align.x + 1) / 2).round();
@@ -1673,6 +1848,9 @@ class EditorController extends ChangeNotifier {
 
   // ---------- animation ----------
   void addFrame() {
+    stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     _structureUndo();
     doc.frames.insert(
         doc.frameIndex + 1,
@@ -1687,6 +1865,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void duplicateFrame() {
+    stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     _structureUndo();
     final src = doc.frame;
     final f = Frame(
@@ -1700,6 +1881,9 @@ class EditorController extends ChangeNotifier {
   }
 
   void deleteFrame() {
+    stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     if (doc.frames.length <= 1) {
       toast('Keep at least one frame');
       return;
@@ -1712,6 +1896,8 @@ class EditorController extends ChangeNotifier {
 
   void gotoFrame(int i) {
     stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     doc.frameIndex = i.clamp(0, doc.frames.length - 1);
     notify();
   }
@@ -1833,14 +2019,14 @@ class EditorController extends ChangeNotifier {
   /// Saves the project if there are unsaved changes. Saves run one at a time,
   /// in order. The dirty flag clears only once the save has started, and a
   /// failed save sets it again, so the next change or call retries. Never
-  /// throws.
-  Future<void> saveNow() {
-    _saveChain = _saveChain.then((_) => _saveOnce());
+  /// throws. Returns true if saved or already clean, false if save threw.
+  Future<bool> saveNow() {
+    _saveChain = _saveChain.then((_) => _saveOnce(), onError: (_) => _saveOnce());
     return _saveChain;
   }
 
-  Future<void> _saveOnce() async {
-    if (!_dirty) return;
+  Future<bool> _saveOnce() async {
+    if (!_dirty) return true;
     // Clear the flag and snapshot in one synchronous block, so any edit made
     // after this point sets the flag again and gets saved next time.
     _dirty = false;
@@ -1849,13 +2035,17 @@ class EditorController extends ChangeNotifier {
       final th = (doc.height * tw / doc.width).round().clamp(1, 256);
       final thumb = compositeScaled(_layerTuples(), tw, th, white: true);
       await store.save(doc, projectId, thumbnail: thumb);
+      return true;
     } catch (_) {
       _dirty = true;
       if (!_disposed) toast('Autosave failed. Changes are kept and will retry.');
+      return false;
     }
   }
 
   void undoAction() {
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     if (undo.undo(doc) != null) {
       _markDirty();
       notify();
@@ -1863,6 +2053,8 @@ class EditorController extends ChangeNotifier {
   }
 
   void redoAction() {
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
     if (undo.redo(doc) != null) {
       _markDirty();
       notify();
@@ -1870,6 +2062,8 @@ class EditorController extends ChangeNotifier {
   }
 
   void setTool(ToolType t) {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
     if (transforming && t != ToolType.transform) cancelTransform();
     tool = t;
     if (t == ToolType.transform && !transforming) beginTransform();
@@ -1877,6 +2071,7 @@ class EditorController extends ChangeNotifier {
   }
 
   void setBrush(BrushDef b) {
+    if (_strokeActive) cancelStroke();
     brush = b;
     if (b.category == BrushCategory.eraser) {
       tool = ToolType.eraser;

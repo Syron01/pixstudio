@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 45" width="60" height="45">
+  <defs>
+    <radialGradient id="goldCrown" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFF380"/>
+      <stop offset="50%" stop-color="#FFD700"/>
+      <stop offset="100%" stop-color="#B8860B"/>
+    </radialGradient>
+    <filter id="crownGlow"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#B8860B" flood-opacity="0.4"/></filter>
+  </defs>
+  <!-- Royal Crown shape -->
+  <path d="M 8 36 L 14 12 L 24 24 L 30 8 L 36 24 L 46 12 L 52 36 Q 30 40 8 36 Z" fill="url(#goldCrown)" filter="url(#crownGlow)"/>
+  <!-- Base headband with gems -->
+  <path d="M 8 34 Q 30 38 52 34 L 52 38 Q 30 42 8 38 Z" fill="#996515"/>
+  <!-- Gems: Ruby, Emerald, Sapphire -->
+  <circle cx="16" cy="36" r="2.5" fill="#E60000"/>
+  <circle cx="30" cy="37" r="3" fill="#00C853"/>
+  <circle cx="44" cy="36" r="2.5" fill="#2979FF"/>
+  <!-- Crown peak balls -->
+  <circle cx="14" cy="12" r="2.5" fill="#FFF380"/>
+  <circle cx="30" cy="8" r="3" fill="#FFF380"/>
+  <circle cx="46" cy="12" r="2.5" fill="#FFF380"/>
+</svg>

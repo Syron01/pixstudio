@@ -1,0 +1,27 @@
+PlanTreni
+Değer: ibis Paint X'ten gelen çizimci PixStudio'da kas hafızasını kaybetmeden çalışır; tema/özellik kimliğimiz korunur.
+Kapsam A (bitti): editör yerleşimi ibis düzeni (üst çipler, alt bar, −/+ slider, yüzen pencereler, FX alt sayfası).
+Kapsam B (bitti): renk sistemi sıfırdan — 4 tonal tema (ivory/cloud açık, oled/charcoal koyu), aksan rengi yok, kenar çizgisi yok (ton geçişi).
+Kapsam C (bitti): Çizim gecikmesi sıfırlandı (0ms dab gecikmesi, canlı fırça darbesi anında render, katman titremesi giderildi). Fotoğraf içe aktarımında en-boy oranı kilidi (esneme/genişleme sorunu çözüldü). Mobil taşmalar ve safe area sorunları giderildi.
+Kapsam D (bitti): Wave 2 hata temizliği, l10n eksikleri tamamlandı, 2/3 parmak dokunuş toast bildirimleri (Geri al / Yinele), galeri temalama & sabit renk temizliği, QuickShape etiketi yerelleştirildi, test kapsamı 286 teste çıkarıldı.
+[x] A: ibis yerleşimi + yüzen pencereler + FX + brush dar mod + araç seçici sığar
+[x] B: theme.dart 4 tonal tema, saydam panelBorder, nötr aksan
+[x] B: glass.dart tonal (pill/segmented/track/field kenarlıksız)
+[x] B: panel+chrome kenarlıkları tonal (brush/filters/layers/animation/new_project/text/color)
+[x] B: settings tonal + 4 tema seçici TR (Fildişi/Bulut/OLED/Kömür), accent kaldırıldı
+[x] B: l10n Ivory/Cloud TR
+[x] C: canvas_view.dart çizim gecikmesi sıfırlandı, 0ms anında stroke render, eyedropper timer ayrıştırıldı
+[x] C: canvas_view.dart _ImgCache titreme/flicker giderildi (önceki render korunarak kesintisiz geçiş)
+[x] C: editor_controller.dart importRasterAsLayer en-boy oranı korundu
+[x] C: ibis_chrome.dart alt bar dinamik itemW hesaplamasıyla dar telefonlarda taşma giderildi
+[x] C: layers_panel.dart dar ekranlarda (telefon) kompakt mod
+[x] C: editor_screen.dart transform overlay safe area
+[x] C: gallery_screen.dart gereksiz import temizlendi
+[x] D: canvas_view.dart l10n import eklendi, tr() referansları çözüldü
+[x] D: canvas_view.dart 2 parmak (Geri al) ve 3 parmak (Yinele) toast bildirimleri eklendi
+[x] D: canvas_view.dart QuickShape etiketi tr() ile yerelleştirildi
+[x] D: gallery_screen.dart tema renkleri uyumlu hale getirildi (t.muted, t.panelBorder), sabit renkler temizlendi
+[x] D: Tüm yeni testler eklendi ve geçti (wave2_agent2, wave2_agent4, wave2_agent7, settings_shot, themes_shot, raster_blend_wave2_deep)
+[x] doğrulama: flutter analyze (0 issues), flutter test (286/286 geçti, deep_flow 0 hata, multi_device_audit 0 hata)
+[x] pubspec 1.2.0+3
+[x] Android Release APK v1.2.0 derlendi → C:\Users\theay\OneDrive\Desktop\PixStudio_v1.2.0.apk (59.4 MB)

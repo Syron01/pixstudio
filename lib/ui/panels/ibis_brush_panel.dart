@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/blend.dart';
 import '../../core/raster.dart';
 import '../../core/stroke.dart';
 import '../../engine/brush.dart';
@@ -64,7 +65,7 @@ void selectBrushPreset(EditorController c, BrushDef preset) {
   }
   _sizes[c.brush.id] = c.brushSize;
   _opacities[c.brush.id] = c.brushOpacity;
-  c.brushSize = _sizes[preset.id] ?? c.brushSize;
+  c.brushSize = _sizes[preset.id] ?? defaultSizeFor(preset.category);
   c.brushOpacity = _opacities[preset.id] ?? c.brushOpacity;
   c.setBrush(_tuned[preset.id] ?? preset);
   _recordRecentBrush(preset.id);
@@ -135,10 +136,25 @@ Uint8List _renderBrushPreviewBytes(_BrushPreviewJob job) {
   ];
   final b = job.brush;
   if (b.erase || b.smudge > 0 || b.blurAmount > 0) {
+    const check = 6;
+    for (var y = 0; y < h; y++) {
+      final cy = y ~/ check;
+      for (var x = 0; x < w; x++) {
+        final dark = (cy + (x ~/ check)).isEven;
+        final i = (y * w + x) * 4;
+        final v = dark ? 0x90 : 0xC8;
+        raster.bytes[i] = v;
+        raster.bytes[i + 1] = v;
+        raster.bytes[i + 2] = v;
+        raster.bytes[i + 3] = 255;
+      }
+    }
+  }
+  if (b.smudge > 0 || b.blurAmount > 0) {
     final base = brushById('dip_hard');
     stampDabs(
       raster,
-      generateDabs(pts, base, job.size, 1, 0xFF8A8A8A, seed: 3),
+      generateDabs(pts, base, job.size, 1, job.argb, seed: 3),
       base,
     );
   }
@@ -199,7 +215,7 @@ class IbisBrushPanel extends StatefulWidget {
 }
 
 class _IbisBrushPanelState extends State<IbisBrushPanel> {
-  final Map<String, Future<ui.Image>> _previews = {};
+  final Map<String, Future<ui.Image?>> _previews = {};
   final Map<String, ui.Image> _decoded = {};
   final List<Completer<void>> _waiters = [];
   int _activeJobs = 0;
@@ -258,7 +274,31 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
 
   String _previewKey(
       BrushDef b, double size, double opacity, int w, int h, Color color) {
-    return '${b.id}:${color.toARGB32()}:${size.toStringAsFixed(1)}:${opacity.toStringAsFixed(2)}:$w:$h:${Object.hash(b.spacing, b.hardness, b.scatter, b.sizeJitter, b.opacityJitter, b.angleJitter, b.pressureSize, b.pressureOpacity, b.followDirection)}';
+    return '${b.id}:${color.toARGB32()}:${size.toStringAsFixed(1)}:${opacity.toStringAsFixed(2)}:$w:$h:${Object.hashAll([
+      b.spacing,
+      b.hardness,
+      b.opacity,
+      b.flow,
+      b.sizeJitter,
+      b.opacityJitter,
+      b.angleJitter,
+      b.scatter,
+      b.aspect,
+      b.angle,
+      b.followDirection,
+      b.pressureSize,
+      b.pressureOpacity,
+      b.minSizeRatio,
+      b.smudge,
+      b.blurAmount,
+      b.texture,
+      b.textureScale,
+      b.edgeDarken,
+      b.blend,
+      b.erase,
+      b.colorJitter,
+      b.tip,
+    ])}';
   }
 
   Future<void> _acquireSlot() async {
@@ -280,45 +320,64 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
     }
   }
 
-  Future<ui.Image> _preview(String key, BrushDef b, double size, double opacity,
+  void _evictCache() {
+    while (_decoded.length > 160) {
+      final oldestKey = _decoded.keys.first;
+      final oldestImg = _decoded.remove(oldestKey);
+      _previews.remove(oldestKey);
+      if (oldestImg != null) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => oldestImg.dispose());
+      }
+    }
+    while (_previews.length > 160) {
+      final oldestKey = _previews.keys.first;
+      _previews.remove(oldestKey);
+      final img = _decoded.remove(oldestKey);
+      if (img != null) {
+        WidgetsBinding.instance
+            .addPostFrameCallback((_) => img.dispose());
+      }
+    }
+  }
+
+  Future<ui.Image?> _preview(String key, BrushDef b, double size, double opacity,
       int w, int h, Color color) {
     final hit = _previews[key];
     if (hit != null) return hit;
     final f = _render(key, b, color, size, opacity, w, h);
     _previews[key] = f;
-    if (_previews.length > 200) _previews.remove(_previews.keys.first);
+    _evictCache();
     return f;
   }
 
-  Future<ui.Image> _render(String key, BrushDef b, Color color, double size,
+  Future<ui.Image?> _render(String key, BrushDef b, Color color, double size,
       double opacity, int w, int h) async {
     await _acquireSlot();
     try {
       final job = _BrushPreviewJob(b, color.toARGB32(), size, opacity, w, h);
       Uint8List bytes;
       if (_disposed) {
-        bytes = Uint8List(w * h * 4);
-      } else {
-        try {
-          bytes = await compute(_renderBrushPreviewBytes, job);
-        } catch (_) {
-          bytes = _renderBrushPreviewBytes(job);
-        }
+        _previews.remove(key);
+        return null;
+      }
+      try {
+        bytes = await compute(_renderBrushPreviewBytes, job);
+      } catch (_) {
+        bytes = _renderBrushPreviewBytes(job);
+      }
+      if (_disposed) {
+        _previews.remove(key);
+        return null;
       }
       final img = await Raster.fromBytes(w, h, bytes).toUiImage();
-      if (_disposed) {
+      if (_disposed || !_previews.containsKey(key)) {
+        _previews.remove(key);
         img.dispose();
-        return img;
+        return null;
       }
       _decoded[key] = img;
-      if (_decoded.length > 160) {
-        final oldestKey = _decoded.keys.first;
-        final oldestImg = _decoded.remove(oldestKey);
-        if (oldestImg != null) {
-          WidgetsBinding.instance
-              .addPostFrameCallback((_) => oldestImg.dispose());
-        }
-      }
+      _evictCache();
       return img;
     } finally {
       _releaseSlot();
@@ -332,7 +391,7 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
     if (ready != null) {
       return RawImage(image: ready, fit: BoxFit.fill);
     }
-    return FutureBuilder<ui.Image>(
+    return FutureBuilder<ui.Image?>(
       future: _preview(key, b, size, opacity, w, h, color),
       builder: (_, s) => s.data == null
           ? const SizedBox.expand()
@@ -822,6 +881,40 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
     );
   }
 
+  String _blendName(BuildContext context, PixBlend m) {
+    final en = switch (m) {
+      PixBlend.normal => 'Normal',
+      PixBlend.multiply => 'Multiply',
+      PixBlend.screen => 'Screen',
+      PixBlend.overlay => 'Overlay',
+      PixBlend.darken => 'Darken',
+      PixBlend.lighten => 'Lighten',
+      PixBlend.colorDodge => 'Color Dodge',
+      PixBlend.colorBurn => 'Color Burn',
+      PixBlend.hardLight => 'Hard Light',
+      PixBlend.softLight => 'Soft Light',
+      PixBlend.difference => 'Difference',
+      PixBlend.exclusion => 'Exclusion',
+      PixBlend.hue => 'Hue',
+      PixBlend.saturation => 'Saturation',
+      PixBlend.color => 'Color',
+      PixBlend.luminosity => 'Luminosity',
+      PixBlend.add => 'Add',
+      PixBlend.linearBurn => 'Linear Burn',
+      PixBlend.darkerColor => 'Darker Color',
+      PixBlend.lighterColor => 'Lighter Color',
+      PixBlend.vividLight => 'Vivid Light',
+      PixBlend.linearLight => 'Linear Light',
+      PixBlend.pinLight => 'Pin Light',
+      PixBlend.hardMix => 'Hard Mix',
+      PixBlend.subtract => 'Subtract',
+      PixBlend.divide => 'Divide',
+      PixBlend.dissolve => 'Dissolve',
+      PixBlend.behind => 'Behind',
+    };
+    return tr(context, en);
+  }
+
   Widget _detailsView(PxTokens t, BrushDef preset) {
     final b = c.brush;
     void tune(BrushDef n) {
@@ -995,6 +1088,16 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
                 },
               )),
               slider(PxSlider(
+                label: tr(context, 'Flow'),
+                value: b.flow.clamp(0, 1).toDouble(),
+                min: 0,
+                max: 1,
+                step: 0.01,
+                format: pct,
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(flow: v))),
+              )),
+              slider(PxSlider(
                 label: tr(context, 'Spacing'),
                 value: b.spacing.clamp(0.02, 1).toDouble(),
                 min: 0.02,
@@ -1011,6 +1114,36 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
                 step: 0.01,
                 format: pct,
                 onChanged: (v) => setState(() => tune(c.brush.copyWith(hardness: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Min size ratio'),
+                value: b.minSizeRatio.clamp(0, 1).toDouble(),
+                min: 0,
+                max: 1,
+                step: 0.01,
+                format: pct,
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(minSizeRatio: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Aspect ratio'),
+                value: b.aspect.clamp(0.2, 5).toDouble(),
+                min: 0.2,
+                max: 5,
+                step: 0.05,
+                format: (v) => v.toStringAsFixed(2),
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(aspect: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Angle'),
+                value: b.angle.clamp(0, 180).toDouble(),
+                min: 0,
+                max: 180,
+                step: 1,
+                format: (v) => '${v.round()}°',
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(angle: v))),
               )),
               slider(PxSlider(
                 label: tr(context, 'Scatter'),
@@ -1042,14 +1175,180 @@ class _IbisBrushPanelState extends State<IbisBrushPanel> {
               )),
               slider(PxSlider(
                 label: tr(context, 'Angle jitter'),
-                value: b.angleJitter.clamp(0, 1).toDouble(),
+                value: b.angleJitter.clamp(0, 180).toDouble(),
+                min: 0,
+                max: 180,
+                step: 1,
+                format: (v) => '${v.round()}°',
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(angleJitter: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Color jitter'),
+                value: b.colorJitter.clamp(0, 1).toDouble(),
                 min: 0,
                 max: 1,
                 step: 0.01,
                 format: pct,
                 onChanged: (v) =>
-                    setState(() => tune(c.brush.copyWith(angleJitter: v))),
+                    setState(() => tune(c.brush.copyWith(colorJitter: v))),
               )),
+              slider(PxSlider(
+                label: tr(context, 'Texture strength'),
+                value: b.texture.clamp(0, 1).toDouble(),
+                min: 0,
+                max: 1,
+                step: 0.01,
+                format: pct,
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(texture: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Texture scale'),
+                value: b.textureScale.clamp(1, 20).toDouble(),
+                min: 1,
+                max: 20,
+                step: 0.5,
+                format: (v) => v.toStringAsFixed(1),
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(textureScale: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Edge darken'),
+                value: b.edgeDarken.clamp(0, 1).toDouble(),
+                min: 0,
+                max: 1,
+                step: 0.01,
+                format: pct,
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(edgeDarken: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Smudge'),
+                value: b.smudge.clamp(0, 1).toDouble(),
+                min: 0,
+                max: 1,
+                step: 0.01,
+                format: pct,
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(smudge: v))),
+              )),
+              slider(PxSlider(
+                label: tr(context, 'Blur amount'),
+                value: b.blurAmount.clamp(0, 2).toDouble(),
+                min: 0,
+                max: 2,
+                step: 0.05,
+                format: (v) => v.toStringAsFixed(2),
+                onChanged: (v) =>
+                    setState(() => tune(c.brush.copyWith(blurAmount: v))),
+              )),
+              toggle(
+                Material(
+                  color: Colors.transparent,
+                  borderRadius: BorderRadius.circular(12),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(12),
+                    onTap: () async {
+                      final picked = await showPxSheet<PixBlend>(
+                        context,
+                        Builder(builder: (ctx) {
+                          final t = Px.of(ctx);
+                          return Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Text(tr(ctx, 'Blend mode'),
+                                  style: Px.display(ctx, 16,
+                                      weight: FontWeight.w600)),
+                              const SizedBox(height: 8),
+                              ConstrainedBox(
+                                constraints: BoxConstraints(
+                                  maxHeight: math.min(
+                                      440,
+                                      MediaQuery.sizeOf(ctx).height * 0.6),
+                                ),
+                                child: ListView(
+                                  shrinkWrap: true,
+                                  padding: EdgeInsets.zero,
+                                  children: [
+                                    for (final m in PixBlend.values)
+                                      Material(
+                                        color: Colors.transparent,
+                                        borderRadius:
+                                            BorderRadius.circular(12),
+                                        child: InkWell(
+                                          borderRadius:
+                                              BorderRadius.circular(12),
+                                          onTap: () => Navigator.pop(ctx, m),
+                                          child: Padding(
+                                            padding:
+                                                const EdgeInsets.symmetric(
+                                                    horizontal: 12,
+                                                    vertical: 10),
+                                            child: Row(
+                                              children: [
+                                                Expanded(
+                                                  child: Text(
+                                                    _blendName(ctx, m),
+                                                    style: Px.body(
+                                                      ctx,
+                                                      13,
+                                                      weight: m == b.blend
+                                                          ? FontWeight.w700
+                                                          : FontWeight.w400,
+                                                      color: m == b.blend
+                                                          ? t.accent
+                                                          : t.text,
+                                                    ),
+                                                  ),
+                                                ),
+                                                if (m == b.blend)
+                                                  Icon(Icons.check,
+                                                      size: 16,
+                                                      color: t.accent),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          );
+                        }),
+                      );
+                      if (picked != null) {
+                        setState(() => tune(c.brush.copyWith(blend: picked)));
+                      }
+                    },
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                tr(context, 'Blend mode'),
+                                style: Px.body(context, 14, color: t.text),
+                              ),
+                            ),
+                            Text(
+                              _blendName(context, b.blend),
+                              style: Px.body(context, 14, color: t.muted),
+                            ),
+                            const SizedBox(width: 4),
+                            Icon(Icons.chevron_right,
+                                size: 18, color: t.muted),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
               toggle(IbisToggleRow(
                 label: tr(context, 'Pressure: thickness'),
                 value: b.pressureSize,

@@ -32,6 +32,40 @@ class Stabilizer {
     return StrokePoint(wx / ws, wy / ws, wp / ws);
   }
 
+  /// Flushes the remaining moving-average lag at stroke end so real-time smoothed
+  /// strokes reach the stylus lift point and don't stop visibly short of pen release.
+  List<StrokePoint> finish(StrokePoint end) {
+    if (level <= 0 || _window.isEmpty) return const [];
+    var wx = 0.0, wy = 0.0, wp = 0.0, ws = 0.0;
+    for (var i = 0; i < _window.length; i++) {
+      final w = (i + 1) * (i + 1);
+      wx += _window[i].x * w;
+      wy += _window[i].y * w;
+      wp += _window[i].pressure * w;
+      ws += w.toDouble();
+    }
+    final curX = wx / ws;
+    final curY = wy / ws;
+    final curP = wp / ws;
+    final dx = end.x - curX;
+    final dy = end.y - curY;
+    final dist = math.sqrt(dx * dx + dy * dy);
+    if (dist < 1.5) return const [];
+    const steps = 4;
+    final out = <StrokePoint>[];
+    for (var i = 1; i <= steps; i++) {
+      final t = i / steps;
+      out.add(StrokePoint(
+        curX + dx * t,
+        curY + dy * t,
+        curP + (end.pressure - curP) * t,
+      ));
+    }
+    _window.clear();
+    _window.add(out.last);
+    return out;
+  }
+
   void reset() => _window.clear();
 }
 

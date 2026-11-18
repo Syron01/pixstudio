@@ -29,9 +29,10 @@ class GlassPanel extends StatelessWidget {
       decoration: BoxDecoration(
         color: tint ?? t.panel,
         borderRadius: BorderRadius.circular(radius),
+        border: border ? Border.all(color: t.panelBorder, width: 0.5) : null,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: t.panel.computeLuminance() > 0.5 ? 0.10 : 0.30),
+            color: Colors.black.withValues(alpha: t.panel.computeLuminance() > 0.5 ? 0.08 : 0.30),
             blurRadius: 12,
             offset: const Offset(0, 3),
           ),
@@ -73,6 +74,10 @@ class GlassCircle extends StatelessWidget {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: selected ? t.accent : t.well,
+        border: Border.all(
+          color: selected ? t.accent : t.panelBorder,
+          width: 0.5,
+        ),
       ),
       child: Icon(
         icon,
@@ -129,37 +134,60 @@ class PxPill extends StatelessWidget {
             : t.text;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
-      child: Material(
-        color: fill,
-        borderRadius: BorderRadius.circular(999),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(minHeight: small ? 40 : 44),
-            child: Center(
-              widthFactor: 1,
-              heightFactor: 1,
-              child: Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: small ? 14 : 20,
-                  vertical: small ? 8 : 10,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (icon != null) ...[
-                      Icon(icon, size: small ? 14 : 16, color: fg),
-                      const SizedBox(width: 8),
+      child: Container(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(999),
+          boxShadow: (filled || selected)
+              ? [
+                  BoxShadow(
+                    color: Colors.black.withValues(
+                        alpha: t.panel.computeLuminance() > 0.5 ? 0.05 : 0.18),
+                    blurRadius: 4,
+                    offset: const Offset(0, 1),
+                  ),
+                ]
+              : null,
+        ),
+        child: Material(
+          color: fill,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+            side: BorderSide(
+              color: selected
+                  ? t.accent
+                  : (filled ? t.panelBorder : t.panelBorder.withValues(alpha: 0.5)),
+              width: 0.5,
+            ),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(minHeight: small ? 40 : 44),
+              child: Center(
+                widthFactor: 1,
+                heightFactor: 1,
+                child: Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: small ? 14 : 20,
+                    vertical: small ? 8 : 10,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (icon != null) ...[
+                        Icon(icon, size: small ? 14 : 16, color: fg),
+                        const SizedBox(width: 8),
+                      ],
+                      Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Px.body(context, small ? 12 : 14,
+                            weight: FontWeight.w600, color: fg),
+                      ),
                     ],
-                    Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Px.body(context, small ? 12 : 14,
-                          weight: FontWeight.w600, color: fg),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             ),
@@ -318,6 +346,15 @@ class PxRoundButton extends StatelessWidget {
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: t.pill,
+                    border: Border.all(color: t.panelBorder, width: 0.5),
+                    boxShadow: [
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                            alpha: t.panel.computeLuminance() > 0.5 ? 0.05 : 0.18),
+                        blurRadius: 3,
+                        offset: const Offset(0, 1),
+                      ),
+                    ],
                   ),
                   child: Icon(icon, size: size * 0.62, color: t.pillText),
                 ),
@@ -427,6 +464,17 @@ class PxSegmented extends StatelessWidget {
               decoration: BoxDecoration(
                 color: sel ? t.panel : Colors.transparent,
                 borderRadius: BorderRadius.circular(8),
+                border: sel ? Border.all(color: t.panelBorder, width: 0.5) : null,
+                boxShadow: sel
+                    ? [
+                        BoxShadow(
+                          color: Colors.black.withValues(
+                              alpha: t.panel.computeLuminance() > 0.5 ? 0.06 : 0.20),
+                          blurRadius: 4,
+                          offset: const Offset(0, 1),
+                        ),
+                      ]
+                    : null,
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -459,6 +507,7 @@ class PxSegmented extends StatelessWidget {
       decoration: BoxDecoration(
         color: t.well,
         borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: t.panelBorder, width: 0.5),
       ),
       child: IntrinsicHeight(
         child: Row(
@@ -483,21 +532,37 @@ class PxBlackButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Px.of(context);
-    return Material(
-      color: t.pill,
-      borderRadius: BorderRadius.circular(999),
-      clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-          child: Center(
-            widthFactor: 1,
-            child: Text(label,
-                style: Px.body(context, 15,
-                    color: onTap == null
-                        ? t.pillText.withValues(alpha: 0.5)
-                        : t.pillText)),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(999),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(
+                alpha: t.panel.computeLuminance() > 0.5 ? 0.05 : 0.18),
+            blurRadius: 4,
+            offset: const Offset(0, 1),
+          ),
+        ],
+      ),
+      child: Material(
+        color: t.pill,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
+          side: BorderSide(color: t.panelBorder, width: 0.5),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            child: Center(
+              widthFactor: 1,
+              child: Text(label,
+                  style: Px.body(context, 15,
+                      color: onTap == null
+                          ? t.pillText.withValues(alpha: 0.5)
+                          : t.pillText)),
+            ),
           ),
         ),
       ),
@@ -579,15 +644,15 @@ class PxField extends StatelessWidget {
             const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
         border: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: t.panelBorder, width: 0.5),
         ),
         enabledBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: t.panelBorder, width: 0.5),
         ),
         focusedBorder: OutlineInputBorder(
           borderRadius: BorderRadius.circular(999),
-          borderSide: BorderSide.none,
+          borderSide: BorderSide(color: t.accent, width: 1.0),
         ),
       ),
     );

@@ -61,10 +61,12 @@ FillMask fillMask(FillJob job) {
   final match = Uint8List(n);
   for (var p = 0; p < n; p++) {
     final i = p * 4;
-    if ((px[i] - tr).abs() <= tol &&
-        (px[i + 1] - tg).abs() <= tol &&
-        (px[i + 2] - tb).abs() <= tol &&
-        (px[i + 3] - ta).abs() <= tol) {
+    final a = px[i + 3];
+    if ((a == 0 && ta == 0) ||
+        ((px[i] - tr).abs() <= tol &&
+         (px[i + 1] - tg).abs() <= tol &&
+         (px[i + 2] - tb).abs() <= tol &&
+         (a - ta).abs() <= tol)) {
       match[p] = 1;
     }
   }

@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 140" width="120" height="140">
+  <defs>
+    <!-- Body clay texture gradient -->
+    <radialGradient id="bodyRed" cx="38%" cy="30%" r="65%">
+      <stop offset="0%" stop-color="#FF7070"/>
+      <stop offset="45%" stop-color="#E63232"/>
+      <stop offset="100%" stop-color="#A81414"/>
+    </radialGradient>
+    <!-- Soft highlight on body -->
+    <radialGradient id="shineRed" cx="30%" cy="22%" r="40%">
+      <stop offset="0%" stop-color="#FFAAAA" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#FF5555" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Shadow under body -->
+    <radialGradient id="shadowRed" cx="50%" cy="100%" r="50%">
+      <stop offset="0%" stop-color="#330000" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#330000" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Eye gradient -->
+    <radialGradient id="eyeGrad" cx="35%" cy="30%" r="60%">
+      <stop offset="0%" stop-color="#2A2A2A"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <!-- Eye shine -->
+    <radialGradient id="eyeShine" cx="30%" cy="25%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softBlur">
+      <feGaussianBlur stdDeviation="1.5"/>
+    </filter>
+    <filter id="dropShadow">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#8B0000" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+
+  <!-- Ground shadow -->
+  <ellipse cx="60" cy="136" rx="32" ry="6" fill="#330000" opacity="0.18" filter="url(#softBlur)"/>
+
+  <!-- LEFT LEG -->
+  <rect x="34" y="102" width="16" height="22" rx="8" fill="url(#bodyRed)" filter="url(#dropShadow)"/>
+  <ellipse cx="42" cy="122" rx="10" ry="6" fill="#C01818"/>
+  <!-- foot -->
+  <ellipse cx="42" cy="124" rx="11" ry="5" fill="#B01010"/>
+
+  <!-- RIGHT LEG -->
+  <rect x="70" y="102" width="16" height="22" rx="8" fill="url(#bodyRed)" filter="url(#dropShadow)"/>
+  <ellipse cx="78" cy="122" rx="10" ry="6" fill="#C01818"/>
+  <!-- foot -->
+  <ellipse cx="78" cy="124" rx="11" ry="5" fill="#B01010"/>
+
+  <!-- LEFT ARM -->
+  <rect x="12" y="58" width="22" height="14" rx="7" fill="url(#bodyRed)" transform="rotate(-15 23 65)" filter="url(#dropShadow)"/>
+  <ellipse cx="16" cy="64" rx="6" ry="8" fill="#B01010" transform="rotate(-15 16 64)"/>
+
+  <!-- RIGHT ARM -->
+  <rect x="86" y="58" width="22" height="14" rx="7" fill="url(#bodyRed)" transform="rotate(15 97 65)" filter="url(#dropShadow)"/>
+  <ellipse cx="104" cy="64" rx="6" ry="8" fill="#B01010" transform="rotate(15 104 64)"/>
+
+  <!-- BODY — squarish with rounded corners, dough texture -->
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#bodyRed)" filter="url(#dropShadow)"/>
+
+  <!-- Body shadow bottom -->
+  <ellipse cx="60" cy="104" rx="34" ry="10" fill="url(#shadowRed)"/>
+
+  <!-- Clay texture bumps -->
+  <ellipse cx="38" cy="48" rx="8" ry="6" fill="#E83030" opacity="0.3"/>
+  <ellipse cx="82" cy="52" rx="6" ry="5" fill="#C01010" opacity="0.2"/>
+  <ellipse cx="55" cy="38" rx="5" ry="4" fill="#FF7070" opacity="0.25"/>
+
+  <!-- Shine overlay -->
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#shineRed)"/>
+
+  <!-- EYES -->
+  <!-- Left eye white -->
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <!-- Left pupil -->
+  <ellipse cx="45" cy="69" rx="6" ry="6.5" fill="url(#eyeGrad)"/>
+  <!-- Left eye shine -->
+  <ellipse cx="43" cy="66" rx="2.5" ry="2" fill="url(#eyeShine)"/>
+  <ellipse cx="47" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <!-- Right eye white -->
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <!-- Right pupil -->
+  <ellipse cx="77" cy="69" rx="6" ry="6.5" fill="url(#eyeGrad)"/>
+  <!-- Right eye shine -->
+  <ellipse cx="75" cy="66" rx="2.5" ry="2" fill="url(#eyeShine)"/>
+  <ellipse cx="79" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <!-- MOUTH — simple happy curve -->
+  <path d="M 48 86 Q 60 96 72 86" fill="none" stroke="#8B0000" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- Cheek blush left -->
+  <ellipse cx="34" cy="80" rx="8" ry="5" fill="#FF9999" opacity="0.4"/>
+  <!-- Cheek blush right -->
+  <ellipse cx="86" cy="80" rx="8" ry="5" fill="#FF9999" opacity="0.4"/>
+
+  <!-- Accessory anchor point marker (top of head) — invisible, for reference -->
+  <circle cx="60" cy="28" r="1" fill="none" id="accessoryAnchor"/>
+</svg>

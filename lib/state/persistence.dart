@@ -9,6 +9,17 @@ import '../core/blend.dart';
 import '../core/raster.dart';
 import '../engine/document.dart';
 
+extension PaintDocumentGoodnotes on PaintDocument {
+  static final _templateExpando = Expando<String>();
+  static final _warmTintExpando = Expando<bool>();
+
+  String get paperTemplate => _templateExpando[this] ?? 'none';
+  set paperTemplate(String val) => _templateExpando[this] = val;
+
+  bool get paperWarmTint => _warmTintExpando[this] ?? false;
+  set paperWarmTint(bool val) => _warmTintExpando[this] = val;
+}
+
 class ProjectMeta {
   ProjectMeta({
     required this.id,
@@ -276,6 +287,8 @@ class ProjectStore {
       'height': doc.height,
       'created': doc.created.millisecondsSinceEpoch,
       'frameIndex': doc.frameIndex,
+      'paperTemplate': doc.paperTemplate,
+      'paperWarmTint': doc.paperWarmTint,
       'frames': [
         for (var fi = 0; fi < doc.frames.length; fi++)
           {
@@ -319,41 +332,110 @@ class ProjectStore {
     if (manifestEntry == null) return null;
     final m = jsonDecode(utf8.decode(manifestEntry.content as List<int>))
         as Map<String, dynamic>;
+    final rawFrames = (m['frames'] as List?) ?? const [];
     final frames = <Frame>[];
-    for (final f in (m['frames'] as List)) {
+    for (final f in rawFrames) {
+      final fMap = f as Map<String, dynamic>;
       final layers = <PaintLayer>[];
-      for (final l in (f['layers'] as List)) {
-        final entry = archive.findFile(l['file'] as String);
+      final rawLayers = (fMap['layers'] as List?) ?? const [];
+      for (final l in rawLayers) {
+        final lMap = l as Map<String, dynamic>;
+        final fileName = lMap['file'] as String?;
+        final entry = fileName != null ? archive.findFile(fileName) : null;
         final raster = entry != null
             ? Raster.fromPng(Uint8List.fromList(entry.content as List<int>))
             : null;
         layers.add(PaintLayer(
-          id: l['id'] as String,
-          name: l['name'] as String,
+          id: (lMap['id'] as String?) ?? 'layer',
+          name: (lMap['name'] as String?) ?? 'Layer',
           raster: raster ?? Raster(m['width'] as int, m['height'] as int),
-          opacity: (l['opacity'] as num).toDouble(),
-          blend: PixBlend.values[(l['blend'] as int).clamp(0, PixBlend.values.length - 1)],
-          visible: l['visible'] as bool,
-          locked: l['locked'] as bool,
-          alphaLock: l['alphaLock'] as bool,
-          clipped: l['clipped'] as bool,
+          opacity: ((lMap['opacity'] as num?) ?? 1.0).toDouble(),
+          blend: PixBlend.values[((lMap['blend'] as int?) ?? 0)
+              .clamp(0, PixBlend.values.length - 1)],
+          visible: (lMap['visible'] as bool?) ?? true,
+          locked: (lMap['locked'] as bool?) ?? false,
+          alphaLock: (lMap['alphaLock'] as bool?) ?? false,
+          clipped: (lMap['clipped'] as bool?) ?? false,
         ));
       }
       if (layers.isEmpty) {
         layers.add(PaintLayer(
-            id: 'base', name: 'Layer 1', raster: Raster(m['width'] as int, m['height'] as int)));
+            id: 'base',
+            name: 'Layer 1',
+            raster: Raster(m['width'] as int, m['height'] as int)));
       }
-      frames.add(Frame(layers: layers, activeIndex: f['activeIndex'] as int));
+      final rawActiveIndex = (fMap['activeIndex'] as int?) ?? 0;
+      final activeIndex = rawActiveIndex.clamp(0, layers.length - 1);
+      frames.add(Frame(layers: layers, activeIndex: activeIndex));
     }
+    if (frames.isEmpty) {
+      final defaultLayer = PaintLayer(
+        id: 'base',
+        name: 'Layer 1',
+        raster: Raster(m['width'] as int, m['height'] as int),
+      );
+      frames.add(Frame(layers: [defaultLayer], activeIndex: 0));
+    }
+    final rawFrameIndex = (m['frameIndex'] as int?) ?? 0;
     final doc = PaintDocument(
       width: m['width'] as int,
       height: m['height'] as int,
       frames: frames,
-      name: m['name'] as String,
-      frameIndex: (m['frameIndex'] as int).clamp(0, frames.length - 1),
-      created: DateTime.fromMillisecondsSinceEpoch(m['created'] as int),
+      name: (m['name'] as String?) ?? 'Untitled',
+      frameIndex: rawFrameIndex.clamp(0, frames.length - 1),
+      created: m['created'] != null
+          ? DateTime.fromMillisecondsSinceEpoch(m['created'] as int)
+          : null,
     );
+    doc.paperTemplate = (m['paperTemplate'] as String?) ?? 'none';
+    doc.paperWarmTint = (m['paperWarmTint'] as bool?) ?? false;
     return doc;
+  }
+
+  /// Lightweight rename that updates [meta.json] and [manifest.json] without
+  /// decoding and re-encoding layer PNGs.
+  Future<void> rename(String id, String newName) async {
+    final dir = await root();
+    final pdir = Directory('${dir.path}/$id');
+    if (!await pdir.exists()) return;
+
+    // 1. Update meta.json
+    final metaFile = File('${pdir.path}/meta.json');
+    if (await metaFile.exists()) {
+      try {
+        final metaJson =
+            jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>;
+        metaJson['name'] = newName;
+        metaJson['modified'] = DateTime.now().millisecondsSinceEpoch;
+        await _writeAtomic(metaFile, utf8.encode(jsonEncode(metaJson)));
+      } catch (_) {}
+    }
+
+    // 2. Update manifest.json inside project.pix without re-encoding PNG layers
+    var pixFile = File('${pdir.path}/project.pix');
+    if (!await pixFile.exists()) {
+      pixFile = File('${pdir.path}/project.pix.tmp');
+      if (!await pixFile.exists()) return;
+    }
+
+    try {
+      final archive = ZipDecoder().decodeBytes(await pixFile.readAsBytes());
+      final newArchive = Archive();
+      for (final file in archive) {
+        if (file.name == 'manifest.json') {
+          final manifestMap = jsonDecode(utf8.decode(file.content as List<int>))
+              as Map<String, dynamic>;
+          manifestMap['name'] = newName;
+          final newBytes = utf8.encode(jsonEncode(manifestMap));
+          newArchive.addFile(
+              ArchiveFile('manifest.json', newBytes.length, newBytes));
+        } else {
+          newArchive.addFile(file);
+        }
+      }
+      final newZip = ZipEncoder().encode(newArchive);
+      await _writeAtomic(File('${pdir.path}/project.pix'), newZip);
+    } catch (_) {}
   }
 
   Future<void> delete(String id) async {

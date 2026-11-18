@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 140" width="120" height="140">
+  <defs>
+    <radialGradient id="bodyGreen" cx="38%" cy="30%" r="65%">
+      <stop offset="0%" stop-color="#70DD80"/>
+      <stop offset="45%" stop-color="#22AA38"/>
+      <stop offset="100%" stop-color="#0A6818"/>
+    </radialGradient>
+    <radialGradient id="shineGreen" cx="30%" cy="22%" r="40%">
+      <stop offset="0%" stop-color="#AAFFB0" stop-opacity="0.6"/>
+      <stop offset="100%" stop-color="#55CC55" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="shadowGreen" cx="50%" cy="100%" r="50%">
+      <stop offset="0%" stop-color="#002200" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#002200" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="eyeGradG" cx="35%" cy="30%" r="60%">
+      <stop offset="0%" stop-color="#2A2A2A"/>
+      <stop offset="100%" stop-color="#000000"/>
+    </radialGradient>
+    <radialGradient id="eyeShineG" cx="30%" cy="25%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.9"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="softBlurG"><feGaussianBlur stdDeviation="1.5"/></filter>
+    <filter id="dropShadowG">
+      <feDropShadow dx="0" dy="3" stdDeviation="4" flood-color="#003300" flood-opacity="0.4"/>
+    </filter>
+  </defs>
+
+  <ellipse cx="60" cy="136" rx="32" ry="6" fill="#002200" opacity="0.18" filter="url(#softBlurG)"/>
+
+  <rect x="34" y="102" width="16" height="22" rx="8" fill="url(#bodyGreen)" filter="url(#dropShadowG)"/>
+  <ellipse cx="42" cy="122" rx="10" ry="6" fill="#108828"/>
+  <ellipse cx="42" cy="124" rx="11" ry="5" fill="#0A6818"/>
+
+  <rect x="70" y="102" width="16" height="22" rx="8" fill="url(#bodyGreen)" filter="url(#dropShadowG)"/>
+  <ellipse cx="78" cy="122" rx="10" ry="6" fill="#108828"/>
+  <ellipse cx="78" cy="124" rx="11" ry="5" fill="#0A6818"/>
+
+  <rect x="12" y="58" width="22" height="14" rx="7" fill="url(#bodyGreen)" transform="rotate(-15 23 65)" filter="url(#dropShadowG)"/>
+  <ellipse cx="16" cy="64" rx="6" ry="8" fill="#0A6818" transform="rotate(-15 16 64)"/>
+
+  <rect x="86" y="58" width="22" height="14" rx="7" fill="url(#bodyGreen)" transform="rotate(15 97 65)" filter="url(#dropShadowG)"/>
+  <ellipse cx="104" cy="64" rx="6" ry="8" fill="#0A6818" transform="rotate(15 104 64)"/>
+
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#bodyGreen)" filter="url(#dropShadowG)"/>
+  <ellipse cx="60" cy="104" rx="34" ry="10" fill="url(#shadowGreen)"/>
+
+  <ellipse cx="38" cy="48" rx="8" ry="6" fill="#30BB48" opacity="0.3"/>
+  <ellipse cx="82" cy="52" rx="6" ry="5" fill="#085820" opacity="0.2"/>
+  <ellipse cx="55" cy="38" rx="5" ry="4" fill="#70DD80" opacity="0.25"/>
+
+  <rect x="22" y="28" width="76" height="82" rx="22" fill="url(#shineGreen)"/>
+
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="44" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <ellipse cx="45" cy="69" rx="6" ry="6.5" fill="url(#eyeGradG)"/>
+  <ellipse cx="43" cy="66" rx="2.5" ry="2" fill="url(#eyeShineG)"/>
+  <ellipse cx="47" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="#FFFFFF"/>
+  <ellipse cx="76" cy="68" rx="10" ry="11" fill="none" stroke="#1A1A1A" stroke-width="1"/>
+  <ellipse cx="77" cy="69" rx="6" ry="6.5" fill="url(#eyeGradG)"/>
+  <ellipse cx="75" cy="66" rx="2.5" ry="2" fill="url(#eyeShineG)"/>
+  <ellipse cx="79" cy="71" rx="1.2" ry="1" fill="#FFFFFF" opacity="0.5"/>
+
+  <!-- Smirk / confident mouth for green character -->
+  <path d="M 50 86 Q 64 94 72 83" fill="none" stroke="#045014" stroke-width="2.5" stroke-linecap="round"/>
+
+  <ellipse cx="34" cy="80" rx="8" ry="5" fill="#88EE88" opacity="0.4"/>
+  <ellipse cx="86" cy="80" rx="8" ry="5" fill="#88EE88" opacity="0.4"/>
+</svg>

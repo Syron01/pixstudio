@@ -49,27 +49,20 @@ Raster _compositeLayers(List<_LayerJob> layers, int w, int h,
     {bool white = false}) {
   final out = Raster(w, h);
   if (white) {
-    for (var i = 0; i < out.bytes.length; i += 4) {
-      out.bytes[i] = 255;
-      out.bytes[i + 1] = 255;
-      out.bytes[i + 2] = 255;
-      out.bytes[i + 3] = 255;
-    }
+    out.bytes.fillRange(0, out.bytes.length, 255);
   }
+  Raster? baseRaster;
   for (var i = 0; i < layers.length; i++) {
     final l = layers[i];
     final r = l.raster;
-    if (!l.visible || r == null) continue;
-    if (l.clipped && i > 0) {
-      final below = layers[i - 1].raster;
-      if (below == null) continue;
-      final tmp = below.clone();
-      tmp.composite(r, opacity: l.opacity, mode: l.blend);
-      for (var p = 3; p < tmp.bytes.length; p += 4) {
-        tmp.bytes[p] = (tmp.bytes[p] * below.bytes[p] / 255).round();
-      }
-      out.composite(tmp);
+    if (!l.visible || r == null) {
+      if (!l.clipped) baseRaster = null;
+      continue;
+    }
+    if (l.clipped && baseRaster != null) {
+      out.composite(r, opacity: l.opacity, mode: l.blend, mask: baseRaster);
     } else {
+      baseRaster = r;
       out.composite(r, opacity: l.opacity, mode: l.blend);
     }
   }
@@ -111,10 +104,17 @@ class _ExportSheetState extends State<_ExportSheet> {
   Future<void> _run(Future<bool> Function() job) async {
     if (_busy) return;
     final exported = tr(context, 'Exported');
+    final failed = tr(context, 'Export failed');
     setState(() => _busy = true);
     try {
       final ok = await job();
-      if (ok) c.toast(exported);
+      if (ok) {
+        c.toast(exported);
+      } else {
+        c.toast(failed);
+      }
+    } catch (_) {
+      c.toast(failed);
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -124,14 +124,14 @@ class _ExportSheetState extends State<_ExportSheet> {
     final layers = _snapshotLayers(c.doc.layers);
     final bytes =
         await compute(_encodePngJob, (layers, c.doc.width, c.doc.height, _white));
-    return Exporter.saveBytes(bytes, '${c.doc.name}.png');
+    return Exporter.saveBytes(bytes, '${c.doc.name}.png', mimeType: 'image/png');
   }
 
   Future<bool> _jpeg() async {
     final layers = _snapshotLayers(c.doc.layers);
     final bytes =
         await compute(_encodeJpegJob, (layers, c.doc.width, c.doc.height));
-    return Exporter.saveBytes(bytes, '${c.doc.name}.jpg');
+    return Exporter.saveBytes(bytes, '${c.doc.name}.jpg', mimeType: 'image/jpeg');
   }
 
   Future<bool> _gif() async {
@@ -140,7 +140,7 @@ class _ExportSheetState extends State<_ExportSheet> {
     ];
     final bytes = await compute(
         _encodeGifFramesJob, (frames, c.doc.width, c.doc.height, c.fps));
-    return Exporter.saveBytes(bytes, '${c.doc.name}.gif');
+    return Exporter.saveBytes(bytes, '${c.doc.name}.gif', mimeType: 'image/gif');
   }
 
   Future<bool> _timelapse() async {
@@ -150,17 +150,28 @@ class _ExportSheetState extends State<_ExportSheet> {
     }
     final bytes = await compute(
         _encodeTimelapseJob, (List<Raster>.of(c.timelapseFrames), c.fps));
-    return Exporter.saveBytes(bytes, '${c.doc.name}-timelapse.gif');
+    return Exporter.saveBytes(bytes, '${c.doc.name}-timelapse.gif',
+        mimeType: 'image/gif');
   }
 
   Future<void> _saveProject() async {
     if (_busy) return;
     final saved = tr(context, 'Saved');
+    final failed = tr(context, 'Save failed');
     setState(() => _busy = true);
-    await c.saveNow();
-    if (!mounted) return;
-    c.toast(saved);
-    setState(() => _busy = false);
+    try {
+      final ok = await (c.saveNow() as dynamic);
+      if (!mounted) return;
+      if (ok != false) {
+        c.toast(saved);
+      } else {
+        c.toast(failed);
+      }
+    } catch (_) {
+      if (mounted) c.toast(failed);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   @override

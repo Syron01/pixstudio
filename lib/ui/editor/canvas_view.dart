@@ -14,6 +14,7 @@ import '../../engine/brush.dart';
 import '../../engine/dabs.dart';
 import '../../engine/document.dart';
 import '../../state/editor_controller.dart';
+import '../l10n.dart';
 import '../theme.dart';
 
 /// Hold this long without moving to turn a brush/eraser press into an
@@ -96,7 +97,7 @@ class CanvasView extends StatefulWidget {
 
 class _CanvasViewState extends State<CanvasView>
     with SingleTickerProviderStateMixin {
-  final Map<String, _ImgCache> _layers = {};
+  final Map<(int, String), _ImgCache> _layers = {};
   final Map<DabSprite, ui.Image> _sprites = {};
   final Map<int, _OnionCache> _onion = {};
   ui.Image? _checker;
@@ -131,14 +132,25 @@ class _CanvasViewState extends State<CanvasView>
   _RulerDragMode _rulerDrag = _RulerDragMode.none;
 
   final ValueNotifier<Offset?> _cursorNotifier = ValueNotifier<Offset?>(null);
+  final ValueNotifier<int> _gpuRevNotifier = ValueNotifier<int>(0);
+  int _imageDecodeTick = 0;
   late Listenable _repaintListenable;
   final _DabAtlasScratch _atlasScratch = _DabAtlasScratch();
 
   // Zero-flicker queue of committed strokes awaiting raster->ui.Image decode
   final List<_PendingCommit> _pendingCommits = [];
   int _lastUndoCount = 0;
+  int _lastFrameIndex = 0;
+  bool _wasTransforming = false;
+  final Map<String, int> _lastLayerVersions = {};
 
   EditorController get c => widget.c;
+
+  void _onGpuDecoded() {
+    _imageDecodeTick++;
+    _gpuRevNotifier.value++;
+    if (mounted) setState(() {});
+  }
 
   @override
   void initState() {
@@ -155,14 +167,23 @@ class _CanvasViewState extends State<CanvasView>
       _ants.start();
     }
     _lastUndoCount = c.undo.undoCount;
-    _repaintListenable = Listenable.merge([c.strokeNotifier, _cursorNotifier]);
+    _lastFrameIndex = c.doc.frameIndex;
+    _wasTransforming = c.transforming;
+    for (final l in c.doc.layers) {
+      _lastLayerVersions[l.id] = l.version;
+    }
+    _repaintListenable = Listenable.merge([
+      c.strokeNotifier,
+      _cursorNotifier,
+      _gpuRevNotifier,
+    ]);
     c.addListener(_onController);
     _makeChecker();
     // Prewarm sprite for current brush
     final sprite = getSprite(c.brush, c.brushSize);
     sprite.image().then((img) {
       _sprites[sprite] = img;
-      if (mounted) setState(() {});
+      _onGpuDecoded();
     });
   }
 
@@ -172,11 +193,29 @@ class _CanvasViewState extends State<CanvasView>
     if (oldWidget.c != widget.c) {
       oldWidget.c.removeListener(_onController);
       _lastUndoCount = widget.c.undo.undoCount;
+      _lastFrameIndex = widget.c.doc.frameIndex;
+      _wasTransforming = widget.c.transforming;
+      _lastLayerVersions.clear();
+      for (final l in widget.c.doc.layers) {
+        _lastLayerVersions[l.id] = l.version;
+      }
       _repaintListenable = Listenable.merge([
         widget.c.strokeNotifier,
         _cursorNotifier,
+        _gpuRevNotifier,
       ]);
       widget.c.addListener(_onController);
+      for (final entry in _layers.values) {
+        _disposeImageDeferred(entry.image);
+        entry.image = null;
+      }
+      _layers.clear();
+      _pendingCommits.clear();
+      for (final entry in _onion.values) {
+        _disposeImageDeferred(entry.image);
+        entry.image = null;
+      }
+      _onion.clear();
       _pruneDeadCaches();
     }
   }
@@ -200,17 +239,45 @@ class _CanvasViewState extends State<CanvasView>
       32,
       ui.PixelFormat.rgba8888,
     );
-    if (mounted) setState(() => _checker = img);
+    if (mounted) {
+      _checker = img;
+      _onGpuDecoded();
+    }
   }
 
   void _onController() {
     final curUndo = c.undo.undoCount;
-    if (curUndo < _lastUndoCount) {
-      // An undo occurred: discard uncommitted overlay dabs immediately so
-      // undone strokes don't linger while the restored raster decodes.
+    if (curUndo != _lastUndoCount) {
+      // An undo/redo occurred: discard uncommitted overlay dabs immediately so
+      // undone/redone strokes don't linger while the restored raster decodes.
       _pendingCommits.clear();
     }
     _lastUndoCount = curUndo;
+
+    if (c.doc.frameIndex != _lastFrameIndex) {
+      // Switched frame (gotoFrame): clear pending commits so previous frame's
+      // uncommitted dabs don't leak into the new frame.
+      _pendingCommits.clear();
+      _lastFrameIndex = c.doc.frameIndex;
+    }
+
+    if (_wasTransforming && !c.transforming) {
+      // Transform committed or cancelled: drop pending commits for active layer
+      _pendingCommits.removeWhere((e) => e.layerId == c.doc.activeLayer.id);
+    }
+    _wasTransforming = c.transforming;
+
+    for (final l in c.doc.layers) {
+      final prevV = _lastLayerVersions[l.id];
+      if (prevV != null && prevV != l.version && !_drawing) {
+        // External layer modification (clearLayer, deleteSelected, cutSelection, commitTransform)
+        _pendingCommits.removeWhere(
+          (e) => e.layerId == l.id && l.version > e.targetVersion,
+        );
+      }
+      _lastLayerVersions[l.id] = l.version;
+    }
+
     _pruneDeadCaches();
 
     final hasSelect =
@@ -224,13 +291,13 @@ class _CanvasViewState extends State<CanvasView>
   }
 
   void _pruneDeadCaches() {
-    final liveIds = <String>{
-      for (final f in c.doc.frames)
-        for (final l in f.layers) l.id,
-      if (c.transforming) '__tf',
+    final liveKeys = <(int, String)>{
+      for (var f = 0; f < c.doc.frames.length; f++)
+        for (final l in c.doc.frames[f].layers) (f, l.id),
+      if (c.transforming) (c.doc.frameIndex, '__tf'),
     };
-    _layers.removeWhere((id, cache) {
-      if (liveIds.contains(id)) return false;
+    _layers.removeWhere((key, cache) {
+      if (liveKeys.contains(key)) return false;
       _disposeImageDeferred(cache.image);
       cache.image = null;
       return true;
@@ -241,6 +308,11 @@ class _CanvasViewState extends State<CanvasView>
       cache.image = null;
       return true;
     });
+    final liveIds = <String>{
+      for (final f in c.doc.frames)
+        for (final l in f.layers) l.id,
+      if (c.transforming) '__tf',
+    };
     _pendingCommits.removeWhere((e) => !liveIds.contains(e.layerId));
   }
 
@@ -251,6 +323,7 @@ class _CanvasViewState extends State<CanvasView>
     _quickShapeTimer?.cancel();
     c.removeListener(_onController);
     _cursorNotifier.dispose();
+    _gpuRevNotifier.dispose();
     for (final entry in _layers.values) {
       entry.image?.dispose();
     }
@@ -267,16 +340,18 @@ class _CanvasViewState extends State<CanvasView>
   }
 
   ui.Image? _layerImage(PaintLayer l) {
-    var cache = _layers[l.id];
+    final key = (c.doc.frameIndex, l.id);
+    var cache = _layers[key];
     if (cache == null) {
       cache = _ImgCache(l.version, l.raster);
-      _layers[l.id] = cache;
+      _layers[key] = cache;
     } else {
       final sizeChanged =
           l.raster.width != cache.width || l.raster.height != cache.height;
+      final rasterChanged = !identical(l.raster, cache.latestRaster);
       cache.latestVersion = l.version;
       cache.latestRaster = l.raster;
-      if (sizeChanged) {
+      if (sizeChanged || rasterChanged) {
         cache.width = l.raster.width;
         cache.height = l.raster.height;
         cache.decodedVersion = -1;
@@ -286,42 +361,47 @@ class _CanvasViewState extends State<CanvasView>
         cache.image = null;
       }
     }
-    if (cache.decodedVersion == l.version && cache.image != null) {
+    if (cache.decodedVersion == l.version &&
+        identical(cache.latestRaster, l.raster) &&
+        cache.image != null) {
       return cache.image;
     }
     if (cache.inFlightVersion == null) {
-      _startLayerDecode(l.id, cache);
+      _startLayerDecode(key, cache);
     }
     return cache.image;
   }
 
-  void _startLayerDecode(String layerId, _ImgCache cache) {
+  void _startLayerDecode((int, String) key, _ImgCache cache) {
     final requestedVersion = cache.latestVersion;
     final raster = cache.latestRaster;
     final gen = cache.decodeGen;
     cache.inFlightVersion = requestedVersion;
     raster.toUiImage().then((img) {
-      if (!mounted || _layers[layerId] != cache || gen != cache.decodeGen) {
+      if (!mounted || _layers[key] != cache || gen != cache.decodeGen) {
         img.dispose();
         return;
       }
-      if (requestedVersion > cache.decodedVersion || cache.image == null) {
+      if ((requestedVersion == cache.latestVersion &&
+              identical(raster, cache.latestRaster)) ||
+          cache.image == null) {
         final old = cache.image;
         cache.image = img;
         cache.decodedVersion = requestedVersion;
         if (old != null && old != img) _disposeImageDeferred(old);
         _pendingCommits.removeWhere(
           (e) =>
-              e.layerId == layerId && cache.decodedVersion >= e.targetVersion,
+              e.layerId == key.$2 && cache.decodedVersion >= e.targetVersion,
         );
       } else {
         img.dispose();
       }
       cache.inFlightVersion = null;
-      if (cache.latestVersion != cache.decodedVersion) {
-        _startLayerDecode(layerId, cache);
+      if (cache.latestVersion != cache.decodedVersion ||
+          !identical(cache.latestRaster, raster)) {
+        _startLayerDecode(key, cache);
       }
-      setState(() {});
+      _onGpuDecoded();
     });
   }
 
@@ -330,7 +410,7 @@ class _CanvasViewState extends State<CanvasView>
     if (cached != null) return cached;
     s.image().then((img) {
       _sprites[s] = img;
-      if (mounted) setState(() {});
+      _onGpuDecoded();
     });
     return null;
   }
@@ -369,7 +449,7 @@ class _CanvasViewState extends State<CanvasView>
           cache.image = img;
           cache.loading = false;
           if (old != null && old != img) _disposeImageDeferred(old);
-          setState(() {});
+          _onGpuDecoded();
         } else {
           img.dispose();
         }
@@ -731,8 +811,16 @@ class _CanvasViewState extends State<CanvasView>
       } else if (_gestureTap > 0 &&
           !_tapMoved &&
           DateTime.now().difference(_tapStart).inMilliseconds < 350) {
-        if (_gestureTap == 2) c.undoAction();
-        if (_gestureTap == 3) c.redoAction();
+        if (_gestureTap == 2) {
+          final can = c.undo.canUndo;
+          c.undoAction();
+          if (can) c.toast(tr(context, 'Undo'));
+        }
+        if (_gestureTap == 3) {
+          final can = c.undo.canRedo;
+          c.redoAction();
+          if (can) c.toast(tr(context, 'Redo'));
+        }
       } else if (wasNavigating) {
         c.notify();
       }
@@ -829,6 +917,7 @@ class _CanvasViewState extends State<CanvasView>
                       cursorNotifier: _cursorNotifier,
                       pendingCommits: _pendingCommits,
                       atlasScratch: _atlasScratch,
+                      imageDecodeTick: _imageDecodeTick,
                     ),
                     size: Size.infinite,
                   ),
@@ -859,7 +948,7 @@ class _CanvasViewState extends State<CanvasView>
                         ],
                       ),
                       child: Text(
-                        c.quickShapeLabel ?? 'QuickShape',
+                        tr(context, c.quickShapeLabel ?? 'QuickShape'),
                         style: TextStyle(
                           color: t.text,
                           fontSize: 12,
@@ -1029,6 +1118,7 @@ class _CanvasPainter extends CustomPainter {
     required this.cursorNotifier,
     required this.pendingCommits,
     required this.atlasScratch,
+    required this.imageDecodeTick,
   }) : super(repaint: repaint);
 
   final EditorController c;
@@ -1043,6 +1133,7 @@ class _CanvasPainter extends CustomPainter {
   final ValueListenable<Offset?> cursorNotifier;
   final List<_PendingCommit> pendingCommits;
   final _DabAtlasScratch atlasScratch;
+  final int imageDecodeTick;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1747,5 +1838,6 @@ class _CanvasPainter extends CustomPainter {
       old.checker != checker ||
       old.tokens != tokens ||
       old.cursorNotifier != cursorNotifier ||
+      old.imageDecodeTick != imageDecodeTick ||
       old.c != c;
 }

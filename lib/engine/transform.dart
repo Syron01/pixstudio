@@ -98,10 +98,10 @@ class Affine {
   Affine rotate(double deg, double cx, double cy) {
     final r = deg * math.pi / 180;
     final cos = math.cos(r), sin = math.sin(r);
-    final na = a * cos + b * sin;
-    final nb = -a * sin + b * cos;
-    final nc = c * cos + d * sin;
-    final nd = -c * sin + d * cos;
+    final na = a * cos - c * sin;
+    final nb = b * cos - d * sin;
+    final nc = a * sin + c * cos;
+    final nd = b * sin + d * cos;
     final ntx = cx + (tx - cx) * cos - (ty - cy) * sin;
     final nty = cy + (tx - cx) * sin + (ty - cy) * cos;
     return Affine(na, nb, nc, nd, ntx, nty);
@@ -214,28 +214,36 @@ class Affine {
           final w01 = itx0 * ty0;
           final w11 = tx0 * ty0;
 
-          final r = (srcBytes[i00] * w00 +
-                  srcBytes[i10] * w10 +
-                  srcBytes[i01] * w01 +
-                  srcBytes[i11] * w11)
-              .round();
-          final g = (srcBytes[i00 + 1] * w00 +
-                  srcBytes[i10 + 1] * w10 +
-                  srcBytes[i01 + 1] * w01 +
-                  srcBytes[i11 + 1] * w11)
-              .round();
-          final bVal = (srcBytes[i00 + 2] * w00 +
-                  srcBytes[i10 + 2] * w10 +
-                  srcBytes[i01 + 2] * w01 +
-                  srcBytes[i11 + 2] * w11)
-              .round();
-          final aVal =
-              (a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11).round();
+          final sumA = a00 * w00 + a10 * w10 + a01 * w01 + a11 * w11;
+          final aVal = sumA.round().clamp(0, 255);
+          if (aVal == 0) continue;
 
-          outBytes[oi] = r < 0 ? 0 : (r > 255 ? 255 : r);
-          outBytes[oi + 1] = g < 0 ? 0 : (g > 255 ? 255 : g);
-          outBytes[oi + 2] = bVal < 0 ? 0 : (bVal > 255 ? 255 : bVal);
-          outBytes[oi + 3] = aVal < 0 ? 0 : (aVal > 255 ? 255 : aVal);
+          // Premultiplied alpha weighting prevents dark halos on transparent edges.
+          final pr00 = srcBytes[i00] * a00;
+          final pg00 = srcBytes[i00 + 1] * a00;
+          final pb00 = srcBytes[i00 + 2] * a00;
+          final pr10 = srcBytes[i10] * a10;
+          final pg10 = srcBytes[i10 + 1] * a10;
+          final pb10 = srcBytes[i10 + 2] * a10;
+          final pr01 = srcBytes[i01] * a01;
+          final pg01 = srcBytes[i01 + 1] * a01;
+          final pb01 = srcBytes[i01 + 2] * a01;
+          final pr11 = srcBytes[i11] * a11;
+          final pg11 = srcBytes[i11 + 1] * a11;
+          final pb11 = srcBytes[i11 + 2] * a11;
+
+          final sumR = pr00 * w00 + pr10 * w10 + pr01 * w01 + pr11 * w11;
+          final sumG = pg00 * w00 + pg10 * w10 + pg01 * w01 + pg11 * w11;
+          final sumB = pb00 * w00 + pb10 * w10 + pb01 * w01 + pb11 * w11;
+
+          final r = (sumR / sumA).round().clamp(0, 255);
+          final g = (sumG / sumA).round().clamp(0, 255);
+          final b = (sumB / sumA).round().clamp(0, 255);
+
+          outBytes[oi] = r;
+          outBytes[oi + 1] = g;
+          outBytes[oi + 2] = b;
+          outBytes[oi + 3] = aVal;
         }
       }
     } else {

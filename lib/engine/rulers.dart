@@ -6,6 +6,12 @@ import 'dabs.dart';
 /// Geometry helpers for the drawing rulers. Everything here is pure so it can
 /// be unit tested without a controller or a canvas.
 
+double _cleanTrig(double v) {
+  if (v.abs() < 1e-12) return 0.0;
+  if ((v.abs() - 1.0).abs() < 1e-12) return v > 0 ? 1.0 : -1.0;
+  return v;
+}
+
 /// Projects [p] radially onto the ellipse centred at [c] with semi-axes
 /// [rx] / [ry]. A circle is the case rx == ry.
 Offset projectOntoEllipse(Offset p, Offset c, double rx, double ry) {
@@ -25,7 +31,9 @@ Offset snapToVanishingRay(Offset p, Offset vp, int guides) {
   final n = math.max(1, guides);
   final step = 2 * math.pi / n;
   final a = (math.atan2(dy, dx) / step).round() * step;
-  return Offset(vp.dx + r * math.cos(a), vp.dy + r * math.sin(a));
+  final ca = _cleanTrig(math.cos(a));
+  final sa = _cleanTrig(math.sin(a));
+  return Offset(vp.dx + r * ca, vp.dy + r * sa);
 }
 
 /// Projects [p] orthogonally onto the straight line passing through [origin]
@@ -40,6 +48,25 @@ Offset snapToLine(Offset p, Offset origin, double angleRad) {
 /// stroke's [origin].
 Offset snapToParallel(Offset p, Offset origin, double angleRad) =>
     snapToLine(p, origin, angleRad);
+
+/// Projects [p] orthogonally onto the infinite line passing through [a] and [b].
+/// If [a] and [b] are coincident, returns [a].
+Offset snapToLineBetween(Offset p, Offset a, Offset b) {
+  final dx = b.dx - a.dx, dy = b.dy - a.dy;
+  final dSq = dx * dx + dy * dy;
+  if (dSq < 1e-9) return a;
+  final t = ((p.dx - a.dx) * dx + (p.dy - a.dy) * dy) / dSq;
+  return Offset(a.dx + t * dx, a.dy + t * dy);
+}
+
+/// Projects [p] onto the line segment from [a] to [b], clamping to the segment.
+Offset snapToSegment(Offset p, Offset a, Offset b) {
+  final dx = b.dx - a.dx, dy = b.dy - a.dy;
+  final dSq = dx * dx + dy * dy;
+  if (dSq < 1e-9) return a;
+  final t = (((p.dx - a.dx) * dx + (p.dy - a.dy) * dy) / dSq).clamp(0.0, 1.0);
+  return Offset(a.dx + t * dx, a.dy + t * dy);
+}
 
 /// One element of a symmetry group: a rotation about the ruler centre, or a
 /// reflection across a line through the centre at [angle] radians.
@@ -57,10 +84,12 @@ class SymOp {
   Offset apply(Offset p, Offset c) {
     final dx = p.dx - c.dx, dy = p.dy - c.dy;
     if (reflect) {
-      final c2 = math.cos(2 * angle), s2 = math.sin(2 * angle);
+      final c2 = _cleanTrig(math.cos(2 * angle));
+      final s2 = _cleanTrig(math.sin(2 * angle));
       return Offset(c.dx + c2 * dx + s2 * dy, c.dy + s2 * dx - c2 * dy);
     }
-    final c1 = math.cos(angle), s1 = math.sin(angle);
+    final c1 = _cleanTrig(math.cos(angle));
+    final s1 = _cleanTrig(math.sin(angle));
     return Offset(c.dx + c1 * dx - s1 * dy, c.dy + s1 * dx + c1 * dy);
   }
 
@@ -100,12 +129,19 @@ List<SymOp> reflectionOps({required bool vertical, required bool horizontal}) {
 /// Expands [dabs] by every op in [ops]. The first op is expected to be the
 /// identity so the original dabs come first.
 List<Dab> applySymOps(List<Dab> dabs, Offset c, List<SymOp> ops) {
-  if (ops.length <= 1) return dabs;
+  if (ops.isEmpty) return <Dab>[];
+  if (ops.length <= 1) {
+    return [
+      for (final d in dabs)
+        Dab(d.x, d.y, d.size, d.angle, d.opacity, d.r, d.g, d.b, d.sprite)
+    ];
+  }
   final out = <Dab>[];
   for (final op in ops) {
     for (final d in dabs) {
       if (!op.reflect && op.angle == 0) {
-        out.add(d);
+        out.add(
+            Dab(d.x, d.y, d.size, d.angle, d.opacity, d.r, d.g, d.b, d.sprite));
         continue;
       }
       final p = op.apply(Offset(d.x, d.y), c);

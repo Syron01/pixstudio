@@ -1,0 +1,1260 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>Square Dough Characters — Hamur Yaratıklar & Korku Kalesi</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    body {
+      background: #090910;
+      color: #e0e0e0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      width: 100vw;
+    }
+    /* TOP BAR */
+    header {
+      background: rgba(18, 18, 28, 0.85);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      padding: 10px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 100;
+    }
+    .title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .badge {
+      background: #ff4757;
+      color: white;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.5px;
+    }
+    h1 {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      color: #ffffff;
+    }
+    .hint {
+      font-size: 12px;
+      color: #888899;
+    }
+
+    /* MAIN VIEWPORT */
+    #stage-container {
+      flex: 1;
+      position: relative;
+      overflow: hidden;
+      background: #0b0c14;
+    }
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    /* FLOATING CONTROLS DOCK */
+    .dock-panel {
+      position: absolute;
+      bottom: 14px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(94%, 900px);
+      background: rgba(18, 18, 28, 0.88);
+      backdrop-filter: blur(16px);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 20px;
+      padding: 12px 16px;
+      box-shadow: 0 16px 36px rgba(0, 0, 0, 0.6);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 50;
+    }
+
+    .dock-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding-bottom: 2px;
+    }
+    .dock-row::-webkit-scrollbar { display: none; }
+
+    .section-label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.8px;
+      color: #8e8e9f;
+      min-width: 65px;
+    }
+
+    /* PILL BUTTONS */
+    .pill-btn {
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      color: #d1d1dc;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .pill-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+      transform: translateY(-1px);
+    }
+    .pill-btn:active {
+      transform: scale(0.96);
+    }
+    .pill-btn.active {
+      background: #ffffff;
+      color: #0b0c14;
+      border-color: #ffffff;
+      box-shadow: 0 2px 12px rgba(255, 255, 255, 0.25);
+    }
+
+    /* COLOR PILLS */
+    .color-pill {
+      width: 26px;
+      height: 26px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .color-pill:hover { transform: scale(1.15); }
+    .color-pill.active {
+      border-color: #ffffff;
+      transform: scale(1.2);
+      box-shadow: 0 0 10px currentColor;
+    }
+
+    /* MONSTER JUMPSCARE OVERLAY */
+    #scare-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      opacity: 0;
+      transition: opacity 0.12s ease-out;
+      z-index: 80;
+    }
+    #scare-overlay.active {
+      opacity: 1;
+    }
+    .monster-shadow {
+      width: 280px;
+      height: 280px;
+      filter: drop-shadow(0 0 40px #ff0033);
+      animation: monsterPulse 0.4s infinite alternate;
+    }
+    @keyframes monsterPulse {
+      0% { transform: scale(0.95) rotate(-3deg); }
+      100% { transform: scale(1.08) rotate(3deg); }
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <div class="title-group">
+      <span class="badge">SQUARE DOUGH v1.0</span>
+      <h1>Pou-Style Square Dough Characters</h1>
+    </div>
+    <div class="hint">Klavye: [A/D] Yürü | [Boşluk/W] Zıpla | [1-8] Animasyonlar</div>
+  </header>
+
+  <div id="stage-container">
+    <canvas id="gameCanvas"></canvas>
+    
+    <!-- Monster Jumpscare overlay -->
+    <div id="scare-overlay">
+      <svg class="monster-shadow" viewBox="0 0 120 120">
+        <path d="M 60 10 C 20 10, 10 40, 15 80 C 20 95, 30 110, 45 105 C 55 102, 65 102, 75 105 C 90 110, 100 95, 105 80 C 110 40, 100 10, 60 10 Z" fill="#050005" stroke="#ff0033" stroke-width="2"/>
+        <!-- Glowing red devil eyes -->
+        <ellipse cx="40" cy="45" rx="14" ry="16" fill="#ff0033"/>
+        <ellipse cx="40" cy="45" rx="5" ry="12" fill="#ffff00"/>
+        <ellipse cx="80" cy="45" rx="14" ry="16" fill="#ff0033"/>
+        <ellipse cx="80" cy="45" rx="5" ry="12" fill="#ffff00"/>
+        <!-- Sharp scary fangs -->
+        <path d="M 35 75 L 42 90 L 48 75 L 55 92 L 60 75 L 67 92 L 74 75 L 80 90 L 85 75" stroke="#ffffff" stroke-width="3" fill="#110005"/>
+        <!-- Horns -->
+        <path d="M 28 24 Q 10 10 6 -5 Q 22 2 35 15 Z" fill="#110005" stroke="#ff0033" stroke-width="1.5"/>
+        <path d="M 92 24 Q 110 10 114 -5 Q 98 2 85 15 Z" fill="#110005" stroke="#ff0033" stroke-width="1.5"/>
+      </svg>
+    </div>
+
+    <!-- UI DOCK -->
+    <div class="dock-panel">
+      <!-- ROW 1: CHARACTERS (COLOR) -->
+      <div class="dock-row">
+        <span class="section-label">Karakter:</span>
+        <button class="color-pill active" style="background:#e63232;" data-char="red" title="Kırmızı Karakter"></button>
+        <button class="color-pill" style="background:#2255e6;" data-char="blue" title="Mavi Karakter"></button>
+        <button class="color-pill" style="background:#f5c800;" data-char="yellow" title="Sarı Karakter"></button>
+        <button class="color-pill" style="background:#22aa38;" data-char="green" title="Yeşil Karakter"></button>
+        <div style="flex:1"></div>
+        <span class="section-label">Atmosfer:</span>
+        <button class="pill-btn active" id="btn-torch">🔥 Meşale Işığı</button>
+        <button class="pill-btn active" id="btn-fog">🌫️ Sis & Hayalet</button>
+      </div>
+
+      <!-- ROW 2: ACCESSORIES -->
+      <div class="dock-row">
+        <span class="section-label">Aksesuar:</span>
+        <button class="pill-btn" data-acc="fez">🎩 Kırmızı Fes</button>
+        <button class="pill-btn" data-acc="moustache">🥸 Osmanlı Bıyığı</button>
+        <button class="pill-btn" data-acc="glasses">👓 Komik Gözlük</button>
+        <button class="pill-btn" data-acc="pirate">🏴‍☠️ Korsan Şapkası</button>
+        <button class="pill-btn" data-acc="crown">👑 Taç</button>
+        <button class="pill-btn" data-acc="mask">🎭 Korkunç Maske</button>
+        <button class="pill-btn" data-acc="cape">🦸 Küçük Pelerin</button>
+        <button class="pill-btn" data-acc="bunny">🐰 Tavşan Kulağı</button>
+        <button class="pill-btn" data-acc="cowboy">🤠 Kovboy Şapkası</button>
+        <button class="pill-btn" data-acc="nose">👃 Dev Burun</button>
+        <button class="pill-btn" id="btn-clear-acc" style="color:#ff6b6b;">✖ Hepsini Çıkar</button>
+      </div>
+
+      <!-- ROW 3: ANIMATIONS -->
+      <div class="dock-row">
+        <span class="section-label">Animasyon:</span>
+        <button class="pill-btn active" data-anim="idle">💤 Dinlenme</button>
+        <button class="pill-btn" data-anim="walk">🚶 Yürü (Hamur Sallanma)</button>
+        <button class="pill-btn" data-anim="jump">🦘 Zıpla (Esneme)</button>
+        <button class="pill-btn" data-anim="land">💥 Yere Düşüş (Ezilme)</button>
+        <button class="pill-btn" data-anim="scared">😨 Korku (Titreme)</button>
+        <button class="pill-btn" data-anim="monster">👹 Canavar! (Dev Gözler)</button>
+        <button class="pill-btn" data-anim="dance">💃 Hamur Dansı</button>
+        <button class="pill-btn" data-anim="joy">🎉 Sevinç Zıplaması</button>
+        <button class="pill-btn" data-anim="die" style="color:#ff4757;">💥 Patlayarak Ölme</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /* ===================================================================
+       SQUARE DOUGH CHARACTERS ENGINE — COMPLETE IMPLEMENTATION
+       =================================================================== */
+
+    // WEB AUDIO PROCEDURAL SFX
+    class SoundEngine {
+      constructor() {
+        this.ctx = null;
+      }
+      init() {
+        if (!this.ctx) {
+          const AudioContext = window.AudioContext || window.webkitAudioContext;
+          if (AudioContext) this.ctx = new AudioContext();
+        }
+      }
+      playSquish() {
+        this.init(); if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(160, now);
+        osc.frequency.exponentialRampToValueAtTime(320, now + 0.08);
+        osc.frequency.exponentialRampToValueAtTime(110, now + 0.16);
+        gain.gain.setValueAtTime(0.25, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.16);
+        osc.connect(gain); gain.connect(this.ctx.destination);
+        osc.start(now); osc.stop(now + 0.16);
+      }
+      playBoing() {
+        this.init(); if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(140, now);
+        osc.frequency.exponentialRampToValueAtTime(440, now + 0.22);
+        gain.gain.setValueAtTime(0.3, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.25);
+        osc.connect(gain); gain.connect(this.ctx.destination);
+        osc.start(now); osc.stop(now + 0.25);
+      }
+      playExplode() {
+        this.init(); if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        // White noise pop
+        const bufferSize = this.ctx.sampleRate * 0.35;
+        const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1;
+        const noise = this.ctx.createBufferSource();
+        noise.buffer = buffer;
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.setValueAtTime(800, now);
+        filter.frequency.exponentialRampToValueAtTime(80, now + 0.3);
+        const gain = this.ctx.createGain();
+        gain.gain.setValueAtTime(0.5, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.35);
+        noise.connect(filter); filter.connect(gain); gain.connect(this.ctx.destination);
+        noise.start(now);
+      }
+      playScream() {
+        this.init(); if (!this.ctx) return;
+        const now = this.ctx.currentTime;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(350, now);
+        osc.frequency.exponentialRampToValueAtTime(650, now + 0.1);
+        osc.frequency.exponentialRampToValueAtTime(250, now + 0.35);
+        gain.gain.setValueAtTime(0.35, now);
+        gain.gain.linearRampToValueAtTime(0, now + 0.35);
+        osc.connect(gain); gain.connect(this.ctx.destination);
+        osc.start(now); osc.stop(now + 0.35);
+      }
+    }
+    const sfx = new SoundEngine();
+
+    // CANVAS & SCENE
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    let width, height;
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = canvas.parentElement.clientHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    // COLOR DEFINITIONS FOR 4 CHARACTERS
+    const PALETTES = {
+      red:    { base: '#e63232', light: '#ff7070', shadow: '#8b0000', foot: '#b01010', blush: 'rgba(255,150,150,0.4)' },
+      blue:   { base: '#2255e6', light: '#70aaff', shadow: '#0a2aa8', foot: '#0a30a0', blush: 'rgba(150,190,255,0.4)' },
+      yellow: { base: '#f5c800', light: '#ffe870', shadow: '#8b6600', foot: '#b88a00', blush: 'rgba(255,210,100,0.45)' },
+      green:  { base: '#22aa38', light: '#70dd80', shadow: '#0a6818', foot: '#0a6818', blush: 'rgba(140,240,140,0.4)' }
+    };
+
+    // STATE
+    const state = {
+      charColor: 'red',
+      accessories: new Set(['fez', 'moustache']), // default active
+      currentAnim: 'idle',
+      animTimer: 0,
+      animDuration: 1.0,
+      isExploded: false,
+      particles: [],
+      // Physics
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      scaleX: 1.0,
+      scaleY: 1.0,
+      rotation: 0,
+      eyeScale: 1.0,
+      isGrounded: true,
+      jitterX: 0,
+      jitterY: 0,
+      // Environment
+      showTorch: true,
+      showFog: true,
+      fogOffset: 0,
+      ghosts: [
+        { x: 100, y: 150, vx: 0.8, vy: 0.3, alpha: 0.25, phase: 0 },
+        { x: 500, y: 220, vx: -0.6, vy: 0.2, alpha: 0.2, phase: 2 }
+      ],
+      torches: [
+        { x: 0.18, y: 0.42, flicker: 1 },
+        { x: 0.82, y: 0.42, flicker: 1 }
+      ]
+    };
+
+    state.x = width / 2;
+    state.y = height * 0.72;
+
+    // KEYBOARD INPUT
+    const keys = {};
+    window.addEventListener('keydown', (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (['arrowup', ' ', 'w'].includes(e.key.toLowerCase())) {
+        triggerJump();
+      }
+      if (e.key >= '1' && e.key <= '9') {
+        const anims = ['idle', 'walk', 'jump', 'land', 'scared', 'monster', 'dance', 'joy', 'die'];
+        const target = anims[parseInt(e.key) - 1];
+        if (target) setAnimation(target);
+      }
+    });
+    window.addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
+
+    function setAnimation(animName) {
+      if (state.isExploded && animName !== 'die') {
+        state.isExploded = false;
+        state.particles = [];
+      }
+      state.currentAnim = animName;
+      state.animTimer = 0;
+
+      // Update button styles
+      document.querySelectorAll('[data-anim]').forEach(b => {
+        b.classList.toggle('active', b.dataset.anim === animName);
+      });
+
+      if (animName === 'jump') {
+        sfx.playBoing();
+      } else if (animName === 'land') {
+        sfx.playSquish();
+      } else if (animName === 'scared') {
+        sfx.playSquish();
+      } else if (animName === 'monster') {
+        triggerMonsterJumpscare();
+      } else if (animName === 'die') {
+        triggerExplosion();
+      }
+    }
+
+    function triggerJump() {
+      if (state.isExploded) return;
+      setAnimation('jump');
+      state.vy = -12;
+      state.isGrounded = false;
+    }
+
+    function triggerMonsterJumpscare() {
+      sfx.playScream();
+      const el = document.getElementById('scare-overlay');
+      el.classList.add('active');
+      setTimeout(() => { el.classList.remove('active'); }, 1400);
+    }
+
+    function triggerExplosion() {
+      sfx.playExplode();
+      state.isExploded = true;
+      state.particles = [];
+      const pal = PALETTES[state.charColor];
+      for (let i = 0; i < 40; i++) {
+        const angle = Math.random() * Math.PI * 2;
+        const speed = Math.random() * 9 + 3;
+        state.particles.push({
+          x: state.x,
+          y: state.y - 40,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 2,
+          radius: Math.random() * 8 + 4,
+          color: Math.random() > 0.3 ? pal.base : (Math.random() > 0.5 ? pal.light : pal.shadow),
+          alpha: 1.0,
+          decay: Math.random() * 0.015 + 0.01
+        });
+      }
+      // Respawn after 2.5 seconds
+      setTimeout(() => {
+        if (state.currentAnim === 'die') {
+          setAnimation('idle');
+          sfx.playSquish();
+        }
+      }, 2500);
+    }
+
+    // DRAWING HELPERS
+    function drawSquircle(x, y, w, h, r, fillColor, strokeColor, shadowColor) {
+      ctx.save();
+      if (shadowColor) {
+        ctx.shadowColor = shadowColor;
+        ctx.shadowBlur = 12;
+        ctx.shadowOffsetY = 4;
+      }
+      ctx.beginPath();
+      ctx.roundRect(x - w / 2, y - h, w, h, r);
+      ctx.fillStyle = fillColor;
+      ctx.fill();
+      if (strokeColor) {
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    /* -------------------------------------------------------------
+       ENVIRONMENT RENDERER (DARK GOTHIC CASTLE + TORCHES + FOG)
+       ------------------------------------------------------------- */
+    function renderCastleAtmosphere(dt) {
+      // 1. Dark Castle Stone Wall
+      const wallGrad = ctx.createLinearGradient(0, 0, 0, height);
+      wallGrad.addColorStop(0, '#0a0a14');
+      wallGrad.addColorStop(0.6, '#10101c');
+      wallGrad.addColorStop(1, '#08080f');
+      ctx.fillStyle = wallGrad;
+      ctx.fillRect(0, 0, width, height);
+
+      // Stone Brick Texture
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.025)';
+      ctx.lineWidth = 1.5;
+      const brickH = 45;
+      const brickW = 90;
+      for (let y = 0; y < height * 0.8; y += brickH) {
+        const offset = (Math.floor(y / brickH) % 2) * (brickW / 2);
+        for (let x = -brickW; x < width + brickW; x += brickW) {
+          ctx.strokeRect(x + offset, y, brickW, brickH);
+        }
+      }
+
+      // Castle Archway in Center Background
+      const archCenterX = width / 2;
+      const archW = Math.min(width * 0.45, 340);
+      const archH = height * 0.65;
+      const archY = height * 0.75 - archH;
+      ctx.fillStyle = '#06060c';
+      ctx.beginPath();
+      ctx.moveTo(archCenterX - archW / 2, archY + archH);
+      ctx.lineTo(archCenterX - archW / 2, archY + archW / 2);
+      ctx.arc(archCenterX, archY + archW / 2, archW / 2, Math.PI, 0, false);
+      ctx.lineTo(archCenterX + archW / 2, archY + archH);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#1b1b28';
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      // Distant eerie moonlit castle window inside arch
+      const windowGrad = ctx.createRadialGradient(archCenterX, archY + archW * 0.5, 5, archCenterX, archY + archW * 0.5, archW * 0.6);
+      windowGrad.addColorStop(0, 'rgba(40, 70, 110, 0.25)');
+      windowGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.fillStyle = windowGrad;
+      ctx.fill();
+
+      // Stone Castle Floor (Dungeon Pavers)
+      const floorY = height * 0.72;
+      const floorGrad = ctx.createLinearGradient(0, floorY, 0, height);
+      floorGrad.addColorStop(0, '#151522');
+      floorGrad.addColorStop(0.1, '#0e0e18');
+      floorGrad.addColorStop(1, '#040408');
+      ctx.fillStyle = floorGrad;
+      ctx.fillRect(0, floorY, width, height - floorY);
+
+      // Floor flagstone lines
+      ctx.strokeStyle = '#1e1e2e';
+      ctx.lineWidth = 2;
+      for (let i = -10; i < 20; i++) {
+        const px = (width / 2) + i * 90;
+        ctx.beginPath();
+        ctx.moveTo(px, floorY);
+        ctx.lineTo(px + (i * 30), height);
+        ctx.stroke();
+      }
+
+      // 2. Torches with Dynamic Flickering Flame
+      if (state.showTorch) {
+        state.torches.forEach(t => {
+          const tx = width * t.x;
+          const ty = height * t.y;
+          t.flicker += (Math.random() - 0.5) * 0.2;
+          t.flicker = Math.max(0.8, Math.min(1.2, t.flicker));
+
+          // Torch Bracket
+          ctx.fillStyle = '#2b221a';
+          ctx.fillRect(tx - 4, ty, 8, 30);
+          ctx.fillStyle = '#594432';
+          ctx.beginPath();
+          ctx.moveTo(tx - 9, ty);
+          ctx.lineTo(tx + 9, ty);
+          ctx.lineTo(tx + 5, ty + 12);
+          ctx.lineTo(tx - 5, ty + 12);
+          ctx.fill();
+
+          // Warm Ambient Light Glow
+          const glowRadius = 180 * t.flicker;
+          const glow = ctx.createRadialGradient(tx, ty - 6, 4, tx, ty - 6, glowRadius);
+          glow.addColorStop(0, 'rgba(255, 160, 40, 0.45)');
+          glow.addColorStop(0.4, 'rgba(255, 90, 10, 0.15)');
+          glow.addColorStop(1, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = glow;
+          ctx.beginPath();
+          ctx.arc(tx, ty - 6, glowRadius, 0, Math.PI * 2);
+          ctx.fill();
+
+          // Torch Flame
+          ctx.fillStyle = '#ffcc00';
+          ctx.beginPath();
+          ctx.moveTo(tx - 6, ty);
+          ctx.quadraticCurveTo(tx - 8, ty - 16 * t.flicker, tx, ty - 26 * t.flicker);
+          ctx.quadraticCurveTo(tx + 8, ty - 16 * t.flicker, tx + 6, ty);
+          ctx.fill();
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(tx, ty - 6, 3.5, 0, Math.PI * 2);
+          ctx.fill();
+        });
+      }
+
+      // 3. Floating Ghosts
+      if (state.showFog) {
+        state.ghosts.forEach(g => {
+          g.x += g.vx;
+          g.y += Math.sin(g.phase) * 0.6;
+          g.phase += 0.03;
+          if (g.x > width + 100) g.x = -100;
+          if (g.x < -100) g.x = width + 100;
+
+          ctx.save();
+          ctx.globalAlpha = g.alpha + Math.sin(g.phase) * 0.08;
+          ctx.translate(g.x, g.y);
+          // Eerie glowing ghost shape
+          ctx.fillStyle = '#b3d9ff';
+          ctx.shadowColor = '#66b2ff';
+          ctx.shadowBlur = 20;
+          ctx.beginPath();
+          ctx.arc(0, 0, 24, Math.PI, 0, false);
+          ctx.lineTo(24, 30);
+          ctx.quadraticCurveTo(12, 20, 0, 30);
+          ctx.quadraticCurveTo(-12, 40, -24, 30);
+          ctx.closePath();
+          ctx.fill();
+          // Ghost hollow eyes
+          ctx.fillStyle = '#06101e';
+          ctx.beginPath();
+          ctx.ellipse(-8, -4, 3.5, 5, 0, 0, Math.PI * 2);
+          ctx.ellipse(8, -4, 3.5, 5, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        });
+
+        // Volumetric Low Ground Fog (Sis)
+        state.fogOffset += 0.4;
+        const fogGrad = ctx.createLinearGradient(0, floorY - 30, 0, floorY + 60);
+        fogGrad.addColorStop(0, 'rgba(120, 140, 180, 0)');
+        fogGrad.addColorStop(0.5, 'rgba(120, 140, 180, 0.12)');
+        fogGrad.addColorStop(1, 'rgba(80, 100, 140, 0.22)');
+        ctx.fillStyle = fogGrad;
+        ctx.fillRect(0, floorY - 40, width, 100);
+      }
+    }
+
+    /* -------------------------------------------------------------
+       CHARACTER & ACCESSORIES RENDERER (CLAY DOUGH SHIFT & RIGGING)
+       ------------------------------------------------------------- */
+    function renderCharacter(dt) {
+      if (state.isExploded) {
+        // Render exploding clay particles
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+          const p = state.particles[i];
+          p.x += p.vx;
+          p.y += p.vy;
+          p.vy += 0.35; // gravity
+          p.alpha -= p.decay;
+          if (p.alpha <= 0) {
+            state.particles.splice(i, 1);
+            continue;
+          }
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.fillStyle = p.color;
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        return;
+      }
+
+      state.animTimer += dt;
+      const t = state.animTimer;
+      const pal = PALETTES[state.charColor];
+
+      // Handle keyboard walking
+      if (keys['a'] || keys['arrowleft']) {
+        state.x -= 4;
+        state.currentAnim = 'walk';
+      } else if (keys['d'] || keys['arrowright']) {
+        state.x += 4;
+        state.currentAnim = 'walk';
+      }
+
+      // Physics: Gravity & Floor constraint
+      const floorLevel = height * 0.72;
+      if (!state.isGrounded) {
+        state.vy += 0.7; // gravity
+        state.y += state.vy;
+        if (state.y >= floorLevel) {
+          state.y = floorLevel;
+          state.vy = 0;
+          state.isGrounded = true;
+          setAnimation('land');
+        }
+      }
+
+      // ANIMATION SQUASH & STRETCH CONTROLLER
+      let sx = 1.0, sy = 1.0, rot = 0, eyeMul = 1.0;
+      let jx = 0, jy = 0;
+      let armAngleL = -15, armAngleR = 15;
+      let mouthCurve = 10; // positive = smile, negative = sad, 0 = straight
+
+      switch (state.currentAnim) {
+        case 'idle':
+          // Slow organic breathing dough wobble
+          sx = 1.0 + Math.sin(t * 3.0) * 0.03;
+          sy = 1.0 - Math.sin(t * 3.0) * 0.03;
+          armAngleL = -15 + Math.sin(t * 3.0) * 4;
+          armAngleR = 15 - Math.sin(t * 3.0) * 4;
+          break;
+
+        case 'walk':
+          // Jelly dough jiggle & roll
+          rot = Math.sin(t * 9.0) * 0.12; // wobble tilt
+          sx = 1.0 + Math.abs(Math.sin(t * 9.0)) * 0.08;
+          sy = 1.0 - Math.abs(Math.sin(t * 9.0)) * 0.06;
+          armAngleL = Math.sin(t * 9.0) * 35;
+          armAngleR = -Math.sin(t * 9.0) * 35;
+          break;
+
+        case 'jump':
+          // Stretch upwards in mid-air
+          sx = 0.82;
+          sy = 1.25;
+          armAngleL = -45;
+          armAngleR = 45;
+          break;
+
+        case 'land':
+          // Squash flat on ground and bounce back
+          const progress = Math.min(t / 0.35, 1.0);
+          const bounce = Math.sin(progress * Math.PI);
+          sx = 1.0 + (1.0 - progress) * 0.45;
+          sy = 1.0 - (1.0 - progress) * 0.35;
+          if (progress >= 1.0) state.currentAnim = 'idle';
+          break;
+
+        case 'scared':
+          // Rapid terrifying trembling jitter
+          jx = (Math.random() - 0.5) * 8;
+          jy = (Math.random() - 0.5) * 8;
+          eyeMul = 0.65; // pupils shrink in fear
+          mouthCurve = 0; // straight terror mouth
+          armAngleL = -35 + Math.random() * 10;
+          armAngleR = 35 - Math.random() * 10;
+          break;
+
+        case 'monster':
+          // Eyes bulge huge!
+          sx = 0.88;
+          sy = 1.15;
+          eyeMul = 2.4; // Giant eyes!
+          mouthCurve = -12; // scared open mouth
+          armAngleL = -55;
+          armAngleR = 55;
+          break;
+
+        case 'dance':
+          // Rhythmic hip shake & twist
+          rot = Math.sin(t * 8.0) * 0.22;
+          sx = 1.0 + Math.sin(t * 16.0) * 0.08;
+          sy = 1.0 - Math.sin(t * 16.0) * 0.06;
+          armAngleL = -50 + Math.sin(t * 8.0) * 40;
+          armAngleR = 50 + Math.cos(t * 8.0) * 40;
+          mouthCurve = 14;
+          break;
+
+        case 'joy':
+          // Bouncy happy hop
+          const hop = Math.abs(Math.sin(t * 7.0));
+          jy = -hop * 25;
+          sx = 0.95 + (1 - hop) * 0.12;
+          sy = 1.1 - (1 - hop) * 0.12;
+          armAngleL = -60;
+          armAngleR = 60;
+          mouthCurve = 16;
+          break;
+      }
+
+      ctx.save();
+      ctx.translate(state.x + jx, state.y + jy);
+      ctx.rotate(rot);
+      ctx.scale(sx, sy);
+
+      // BASE ANCHORS
+      const W = 90; // body width
+      const H = 96; // body height
+      const R = 28; // corner radius
+
+      // --- GROUND SHADOW ---
+      ctx.save();
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
+      ctx.beginPath();
+      ctx.ellipse(0, 4, (W / 2 + 10) * sx, 10, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // --- BACK ACCESSORY (PELERİN / CAPE) ---
+      if (state.accessories.has('cape')) {
+        ctx.save();
+        ctx.fillStyle = '#660a22';
+        ctx.beginPath();
+        const capeWiggle = Math.sin(t * 7.0) * 6;
+        ctx.moveTo(-W * 0.3, -H * 0.65);
+        ctx.lineTo(W * 0.3, -H * 0.65);
+        ctx.lineTo(W * 0.45 + capeWiggle, 6);
+        ctx.lineTo(-W * 0.45 - capeWiggle, 6);
+        ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#ffd700'; // brooch
+        ctx.beginPath();
+        ctx.arc(0, -H * 0.68, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // --- LEGS (KISA MİNİK BACAKLAR) ---
+      const legY = 0;
+      // Left leg
+      ctx.fillStyle = pal.foot;
+      ctx.beginPath();
+      ctx.roundRect(-26, legY - 14, 18, 22, 9);
+      ctx.fill();
+      // Right leg
+      ctx.beginPath();
+      ctx.roundRect(8, legY - 14, 18, 22, 9);
+      ctx.fill();
+
+      // --- ARMS (KISA MİNİK KOLLAR) ---
+      // Left arm
+      ctx.save();
+      ctx.translate(-W * 0.45, -H * 0.45);
+      ctx.rotate((armAngleL * Math.PI) / 180);
+      ctx.fillStyle = pal.base;
+      ctx.beginPath();
+      ctx.roundRect(-24, -8, 26, 16, 8);
+      ctx.fill();
+      ctx.fillStyle = pal.foot;
+      ctx.beginPath();
+      ctx.arc(-20, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // Right arm
+      ctx.save();
+      ctx.translate(W * 0.45, -H * 0.45);
+      ctx.rotate((armAngleR * Math.PI) / 180);
+      ctx.fillStyle = pal.base;
+      ctx.beginPath();
+      ctx.roundRect(-2, -8, 26, 16, 8);
+      ctx.fill();
+      ctx.fillStyle = pal.foot;
+      ctx.beginPath();
+      ctx.arc(20, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      // --- BODY (YUMUŞAK HAMUR KARE GÖVDE) ---
+      // Clay Gradient Fill
+      const clayGrad = ctx.createRadialGradient(-W * 0.15, -H * 0.65, 8, 0, -H * 0.5, W * 0.7);
+      clayGrad.addColorStop(0, pal.light);
+      clayGrad.addColorStop(0.5, pal.base);
+      clayGrad.addColorStop(1, pal.shadow);
+
+      drawSquircle(0, 0, W, H, R, clayGrad, 'rgba(0,0,0,0.15)', pal.shadow);
+
+      // Subtle clay organic highlights/bumps
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.18)';
+      ctx.beginPath();
+      ctx.ellipse(-W * 0.22, -H * 0.75, 14, 8, -0.2, 0, Math.PI * 2);
+      ctx.fill();
+
+      // --- CHEEK BLUSH (SEVİMLİ YANAKLAR) ---
+      ctx.fillStyle = pal.blush;
+      ctx.beginPath();
+      ctx.ellipse(-W * 0.32, -H * 0.35, 11, 6, 0, 0, Math.PI * 2);
+      ctx.ellipse(W * 0.32, -H * 0.35, 11, 6, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // --- EYES (KÜÇÜK KOMİK GÖZLER) ---
+      const eyeY = -H * 0.52;
+      const eyeR = 12 * eyeMul;
+      const pupilR = 6.5 * (state.currentAnim === 'scared' ? 0.5 : (state.currentAnim === 'monster' ? 1.4 : 1.0));
+
+      // Left Eye
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#1a1a1a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(-18, eyeY, eyeR, eyeR * 1.1, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      // Left Pupil
+      ctx.fillStyle = '#0a0a0a';
+      ctx.beginPath();
+      ctx.arc(-17, eyeY + 1, pupilR, 0, Math.PI * 2);
+      ctx.fill();
+      // Left Eye Shine
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(-19, eyeY - 2, pupilR * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Right Eye
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.ellipse(18, eyeY, eyeR, eyeR * 1.1, 0, 0, Math.PI * 2);
+      ctx.fill(); ctx.stroke();
+      // Right Pupil
+      ctx.fillStyle = '#0a0a0a';
+      ctx.beginPath();
+      ctx.arc(19, eyeY + 1, pupilR, 0, Math.PI * 2);
+      ctx.fill();
+      // Right Eye Shine
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(17, eyeY - 2, pupilR * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // --- MOUTH (BASİT SEVİMLİ AĞIZ) ---
+      const mouthY = -H * 0.3;
+      ctx.strokeStyle = pal.shadow;
+      ctx.lineWidth = 3;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      if (mouthCurve === 0) {
+        // straight
+        ctx.moveTo(-10, mouthY);
+        ctx.lineTo(10, mouthY);
+      } else if (state.currentAnim === 'monster') {
+        // big scared O
+        ctx.fillStyle = '#220000';
+        ctx.ellipse(0, mouthY + 4, 9, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.moveTo(-12, mouthY);
+        ctx.quadraticCurveTo(0, mouthY + mouthCurve, 12, mouthY);
+      }
+      ctx.stroke();
+
+      // --- ACCESSORIES ATTACHMENT SLOTS ---
+
+      // 1. DEV BURUN (GIANT NOSE)
+      if (state.accessories.has('nose')) {
+        ctx.save();
+        ctx.translate(0, -H * 0.42);
+        const noseGrad = ctx.createRadialGradient(-4, -4, 4, 0, 0, 24);
+        noseGrad.addColorStop(0, '#ffa885');
+        noseGrad.addColorStop(1, '#a83918');
+        ctx.fillStyle = noseGrad;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 22, 16, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Nostrils
+        ctx.fillStyle = '#6b1803';
+        ctx.beginPath();
+        ctx.arc(-8, 5, 3.5, 0, Math.PI * 2);
+        ctx.arc(8, 5, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 2. OSMANLI BIYIĞI (HANDLEBAR MOUSTACHE)
+      if (state.accessories.has('moustache')) {
+        ctx.save();
+        ctx.translate(0, -H * 0.34);
+        ctx.fillStyle = '#141416';
+        ctx.beginPath();
+        ctx.moveTo(0, -2);
+        ctx.bezierCurveTo(-14, -14, -38, -6, -42, 6);
+        ctx.bezierCurveTo(-38, 16, -18, 10, 0, 2);
+        ctx.bezierCurveTo(18, 10, 38, 16, 42, 6);
+        ctx.bezierCurveTo(38, -6, 14, -14, 0, -2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 3. KOMİK GÖZLÜK (FUNNY GLASSES)
+      if (state.accessories.has('glasses')) {
+        ctx.save();
+        ctx.translate(0, eyeY);
+        // Eyebrows
+        ctx.strokeStyle = '#111';
+        ctx.lineWidth = 6;
+        ctx.beginPath();
+        ctx.moveTo(-32, -18); ctx.lineTo(-8, -14);
+        ctx.moveTo(8, -14); ctx.lineTo(32, -18);
+        ctx.stroke();
+        // Frames
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(-18, 0, 15, 0, Math.PI * 2);
+        ctx.arc(18, 0, 15, 0, Math.PI * 2);
+        ctx.stroke();
+        // Bridge
+        ctx.beginPath();
+        ctx.moveTo(-3, 0); ctx.lineTo(3, 0);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 4. KORKUNÇ MASKE (SCARY MASK)
+      if (state.accessories.has('mask')) {
+        ctx.save();
+        ctx.translate(0, -H * 0.44);
+        ctx.fillStyle = '#dcdcd2';
+        ctx.strokeStyle = '#222';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.roundRect(-W * 0.4, -H * 0.32, W * 0.8, H * 0.65, 18);
+        ctx.fill(); ctx.stroke();
+        // Eye holes
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.ellipse(-16, -8, 8, 10, 0, 0, Math.PI * 2);
+        ctx.ellipse(16, -8, 8, 10, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Red terror mark
+        ctx.fillStyle = '#b00000';
+        ctx.beginPath();
+        ctx.moveTo(0, -22); ctx.lineTo(-6, -14); ctx.lineTo(6, -14);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // --- HEAD ACCESSORIES (ŞAPKALAR / TAÇ / KULAK) ---
+      const headAnchorY = -H + 2;
+
+      // 5. KIRMIZI FES
+      if (state.accessories.has('fez')) {
+        ctx.save();
+        ctx.translate(0, headAnchorY);
+        const fezGrad = ctx.createLinearGradient(-15, -32, 15, 0);
+        fezGrad.addColorStop(0, '#ff3333');
+        fezGrad.addColorStop(1, '#880000');
+        ctx.fillStyle = fezGrad;
+        ctx.beginPath();
+        ctx.moveTo(-16, 2);
+        ctx.lineTo(-12, -28);
+        ctx.quadraticCurveTo(0, -32, 12, -28);
+        ctx.lineTo(16, 2);
+        ctx.closePath();
+        ctx.fill();
+        // Tassel
+        ctx.strokeStyle = '#111';
+        ctx.lineWidth = 2.5;
+        const tasselSway = Math.sin(t * 8.0) * 8;
+        ctx.beginPath();
+        ctx.moveTo(0, -30);
+        ctx.quadraticCurveTo(12, -20, 16 + tasselSway, -6);
+        ctx.stroke();
+        ctx.fillStyle = '#111';
+        ctx.beginPath();
+        ctx.arc(16 + tasselSway, -6, 3.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 6. KORSAN ŞAPKASI (PIRATE HAT)
+      if (state.accessories.has('pirate')) {
+        ctx.save();
+        ctx.translate(0, headAnchorY + 4);
+        ctx.fillStyle = '#181820';
+        ctx.beginPath();
+        ctx.moveTo(-42, 0);
+        ctx.quadraticCurveTo(-20, -36, 0, -38);
+        ctx.quadraticCurveTo(20, -36, 42, 0);
+        ctx.quadraticCurveTo(0, -10, -42, 0);
+        ctx.fill();
+        // Gold rim
+        ctx.strokeStyle = '#d4af37';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+        // Dough skull
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(0, -18, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 7. TAÇ (ROYAL CROWN)
+      if (state.accessories.has('crown')) {
+        ctx.save();
+        ctx.translate(0, headAnchorY);
+        ctx.fillStyle = '#ffd700';
+        ctx.beginPath();
+        ctx.moveTo(-22, 2);
+        ctx.lineTo(-24, -20);
+        ctx.lineTo(-12, -10);
+        ctx.lineTo(0, -26);
+        ctx.lineTo(12, -10);
+        ctx.lineTo(24, -20);
+        ctx.lineTo(22, 2);
+        ctx.closePath();
+        ctx.fill();
+        // Jewels
+        ctx.fillStyle = '#ff0033';
+        ctx.beginPath();
+        ctx.arc(0, -4, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#00e5ff';
+        ctx.beginPath();
+        ctx.arc(-14, -4, 2.5, 0, Math.PI * 2);
+        ctx.arc(14, -4, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // 8. TAVŞAN KULAĞI (BUNNY EARS)
+      if (state.accessories.has('bunny')) {
+        ctx.save();
+        ctx.translate(0, headAnchorY);
+        // Headband
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(0, 4, 24, Math.PI, 0, false);
+        ctx.stroke();
+        // Left Ear
+        ctx.fillStyle = '#f0f0f5';
+        ctx.beginPath();
+        ctx.ellipse(-14, -28, 7, 24, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff80aa';
+        ctx.beginPath();
+        ctx.ellipse(-14, -28, 4, 16, -0.15, 0, Math.PI * 2);
+        ctx.fill();
+        // Right Ear (Floppy tilt)
+        const earWiggle = Math.sin(t * 6.0) * 0.15;
+        ctx.save();
+        ctx.translate(14, -14);
+        ctx.rotate(0.25 + earWiggle);
+        ctx.fillStyle = '#f0f0f5';
+        ctx.beginPath();
+        ctx.ellipse(0, -14, 7, 20, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ff80aa';
+        ctx.beginPath();
+        ctx.ellipse(0, -14, 4, 14, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+        ctx.restore();
+      }
+
+      // 9. KOVBOY ŞAPKASI (COWBOY HAT)
+      if (state.accessories.has('cowboy')) {
+        ctx.save();
+        ctx.translate(0, headAnchorY + 4);
+        ctx.fillStyle = '#8c5326';
+        // Crown
+        ctx.beginPath();
+        ctx.moveTo(-18, 0);
+        ctx.lineTo(-14, -22);
+        ctx.quadraticCurveTo(0, -17, 14, -22);
+        ctx.lineTo(18, 0);
+        ctx.fill();
+        // Wide brim
+        ctx.beginPath();
+        ctx.ellipse(0, 0, 40, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+        // Hat band
+        ctx.fillStyle = '#3a1e0b';
+        ctx.fillRect(-17, -4, 34, 4);
+        ctx.restore();
+      }
+
+      ctx.restore();
+    }
+
+    /* -------------------------------------------------------------
+       MAIN ENGINE LOOP
+       ------------------------------------------------------------- */
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.1);
+      lastTime = now;
+
+      ctx.clearRect(0, 0, width, height);
+      renderCastleAtmosphere(dt);
+      renderCharacter(dt);
+
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    /* -------------------------------------------------------------
+       UI CONTROLLERS & EVENT LISTENERS
+       ------------------------------------------------------------- */
+    // Character Color Selection
+    document.querySelectorAll('[data-char]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('[data-char]').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        state.charColor = btn.dataset.char;
+        sfx.playSquish();
+      });
+    });
+
+    // Accessories Toggle
+    document.querySelectorAll('[data-acc]').forEach(btn => {
+      const acc = btn.dataset.acc;
+      if (state.accessories.has(acc)) btn.classList.add('active');
+      btn.addEventListener('click', () => {
+        if (state.accessories.has(acc)) {
+          state.accessories.delete(acc);
+          btn.classList.remove('active');
+        } else {
+          state.accessories.add(acc);
+          btn.classList.add('active');
+        }
+        sfx.playSquish();
+      });
+    });
+
+    document.getElementById('btn-clear-acc').addEventListener('click', () => {
+      state.accessories.clear();
+      document.querySelectorAll('[data-acc]').forEach(b => b.classList.remove('active'));
+      sfx.playSquish();
+    });
+
+    // Animations Selection
+    document.querySelectorAll('[data-anim]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        setAnimation(btn.dataset.anim);
+      });
+    });
+
+    // Atmosphere Toggles
+    const btnTorch = document.getElementById('btn-torch');
+    btnTorch.addEventListener('click', () => {
+      state.showTorch = !state.showTorch;
+      btnTorch.classList.toggle('active', state.showTorch);
+    });
+
+    const btnFog = document.getElementById('btn-fog');
+    btnFog.addEventListener('click', () => {
+      state.showFog = !state.showFog;
+      btnFog.classList.toggle('active', state.showFog);
+    });
+  </script>
+</body>
+</html>

@@ -80,6 +80,54 @@ class PaintDocument {
   List<PaintLayer> get layers => frame.layers;
 
   void touch() => modified = DateTime.now();
+
+  /// Pre-edit state of an open layer-property or structure group, or null.
+  UndoEntry? openPropertyGroup;
+
+  /// Begins a property edit group if one is not already open.
+  void beginPropertyGroup() {
+    openPropertyGroup ??= UndoStack.capture(this, changedLayers: const []);
+  }
+
+  /// Ends and returns the open property group snapshot, or null if none was open.
+  UndoEntry? endPropertyGroup() {
+    final group = openPropertyGroup;
+    openPropertyGroup = null;
+    return group;
+  }
+
+  /// Discards any open property group without committing.
+  void cancelPropertyGroup() {
+    openPropertyGroup = null;
+  }
+
+  /// Updates properties of [layer] (defaults to [activeLayer]) with [fn],
+  /// snapshotting for undo/redo if [undo] is supplied. If [openPropertyGroup]
+  /// is active, the edit joins the open group without creating a separate step.
+  void updateLayerProps(
+    void Function(PaintLayer l) fn, {
+    PaintLayer? layer,
+    UndoStack? undo,
+  }) {
+    final target = layer ?? activeLayer;
+    if (undo != null && openPropertyGroup == null) {
+      undo.push(UndoStack.capture(this, changedLayers: const []));
+    }
+    fn(target);
+    target.bump();
+    touch();
+  }
+
+  /// Safely renames [layer] (or [activeLayer] if null), optionally snapshotting to [undo].
+  void renameLayer(String newName, {PaintLayer? layer, UndoStack? undo}) {
+    updateLayerProps((l) => l.name = newName, layer: layer, undo: undo);
+  }
+
+  /// Safely sets opacity on [layer] (or [activeLayer] if null), optionally snapshotting to [undo].
+  void setLayerOpacity(double opacity, {PaintLayer? layer, UndoStack? undo}) {
+    updateLayerProps((l) => l.opacity = opacity.clamp(0.0, 1.0),
+        layer: layer, undo: undo);
+  }
 }
 
 class RegionSnapshot {
@@ -126,8 +174,19 @@ class UndoEntry {
 /// Snapshot-based undo with a memory budget (all features free; budget is
 /// device RAM protection, not a paywall).
 class UndoStack {
-  UndoStack({this.budgetBytes = 768 * 1024 * 1024});
-  final int budgetBytes;
+  UndoStack({int? budgetBytes})
+      : _budgetBytes = budgetBytes ?? defaultBudgetBytes;
+
+  /// Default budget in bytes (768 MB), updated when user settings change.
+  static int defaultBudgetBytes = 768 * 1024 * 1024;
+
+  int _budgetBytes;
+  int get budgetBytes => _budgetBytes;
+  set budgetBytes(int bytes) {
+    _budgetBytes = math.max(0, bytes);
+    _enforceBudget();
+  }
+
   final List<UndoEntry> _undo = [];
   final List<UndoEntry> _redo = [];
   int _used = 0;
@@ -135,6 +194,8 @@ class UndoStack {
   bool get canUndo => _undo.isNotEmpty;
   bool get canRedo => _redo.isNotEmpty;
   int get undoCount => _undo.length;
+  int get redoCount => _redo.length;
+  int get usedBytes => _used;
 
   static String _key(int fi, String id) => '$fi\u0000$id';
 
@@ -315,22 +376,37 @@ class UndoStack {
     return capture(doc, changedLayers: const []);
   }
 
+  void _enforceBudget() {
+    while (_used > _budgetBytes && _undo.length > 1) {
+      final removed = _undo.removeAt(0);
+      _used -= removed.byteSize;
+    }
+    while (_used > _budgetBytes && _redo.isNotEmpty) {
+      final removed = _redo.removeAt(0);
+      _used -= removed.byteSize;
+    }
+    if (_used < 0) _used = 0;
+  }
+
   void push(UndoEntry e) {
+    for (final r in _redo) {
+      _used -= r.byteSize;
+    }
+    _redo.clear();
     _undo.add(e);
     _used += e.byteSize;
-    _redo.clear();
-    while (_used > budgetBytes && _undo.length > 1) {
-      _used -= _undo.removeAt(0).byteSize;
-    }
+    _enforceBudget();
   }
 
   /// Drops the most recent undo entry if nothing was actually committed yet.
   void discardLast() {
     if (_undo.isEmpty) return;
     _used -= _undo.removeLast().byteSize;
+    if (_used < 0) _used = 0;
   }
 
   void restore(PaintDocument doc, UndoEntry e) {
+    doc.cancelPropertyGroup();
     doc.width = e.width;
     doc.height = e.height;
     doc.frames = e._frames
@@ -368,21 +444,27 @@ class UndoStack {
 
   UndoEntry? undo(PaintDocument doc) {
     if (_undo.isEmpty) return null;
+    doc.cancelPropertyGroup();
     final e = _undo.removeLast();
-    final current = _captureCounterpart(doc, e);
     _used -= e.byteSize;
+    final current = _captureCounterpart(doc, e);
     restore(doc, e);
     _redo.add(current);
+    _used += current.byteSize;
+    _enforceBudget();
     return e;
   }
 
   UndoEntry? redo(PaintDocument doc) {
     if (_redo.isEmpty) return null;
+    doc.cancelPropertyGroup();
     final e = _redo.removeLast();
+    _used -= e.byteSize;
     final current = _captureCounterpart(doc, e);
     restore(doc, e);
     _undo.add(current);
     _used += current.byteSize;
+    _enforceBudget();
     return e;
   }
 

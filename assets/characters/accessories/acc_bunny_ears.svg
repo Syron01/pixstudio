@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 70 65" width="70" height="65">
+  <defs>
+    <radialGradient id="earGrad" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="70%" stop-color="#EAEAEF"/>
+      <stop offset="100%" stop-color="#D0D0DB"/>
+    </radialGradient>
+    <radialGradient id="earInner" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FFB6C1"/>
+      <stop offset="100%" stop-color="#FF69B4"/>
+    </radialGradient>
+    <filter id="earShadow"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity="0.25"/></filter>
+  </defs>
+  <!-- Headband -->
+  <path d="M 16 58 Q 35 50 54 58" stroke="#444" stroke-width="3" fill="none"/>
+  <!-- Left Ear (straight up with cute tip) -->
+  <path d="M 20 54 C 12 36, 14 12, 24 6 C 32 12, 30 36, 28 54 Z" fill="url(#earGrad)" filter="url(#earShadow)"/>
+  <path d="M 21 48 C 16 34, 18 16, 24 12 C 29 16, 28 34, 26 48 Z" fill="url(#earInner)"/>
+  <!-- Right Ear (cute folded floppy tip) -->
+  <path d="M 42 54 C 40 38, 42 22, 50 16 L 56 24 C 50 32, 50 44, 50 54 Z" fill="url(#earGrad)" filter="url(#earShadow)"/>
+  <path d="M 44 48 C 43 36, 44 26, 49 22 L 53 26 C 49 32, 48 40, 48 48 Z" fill="url(#earInner)"/>
+</svg>

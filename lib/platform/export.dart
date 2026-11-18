@@ -6,8 +6,37 @@ import 'package:image/image.dart' as img;
 import '../core/raster.dart';
 
 class Exporter {
-  static Future<bool> saveBytes(Uint8List bytes, String fileName) async {
-    final uri = await FilePicker.saveFile(fileName: fileName, bytes: bytes);
+  static String sanitizeFileName(String fileName) {
+    // Replace illegal characters: / \ : * ? " < > |
+    var safe = fileName.replaceAll(RegExp(r'[/\\:*?"<>|]'), '_').trim();
+    if (safe.isEmpty || safe.startsWith('.')) {
+      safe = 'export$safe';
+    }
+    return safe;
+  }
+
+  static String guessMimeType(String name) {
+    final lower = name.toLowerCase();
+    if (lower.endsWith('.png')) return 'image/png';
+    if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.gif')) return 'image/gif';
+    if (lower.endsWith('.pix')) return 'application/zip';
+    if (lower.endsWith('.json')) return 'application/json';
+    return 'application/octet-stream';
+  }
+
+  static Future<bool> saveBytes(
+    Uint8List bytes,
+    String fileName, {
+    String? mimeType,
+  }) async {
+    final safeName = sanitizeFileName(fileName);
+    final mime = mimeType ?? guessMimeType(safeName);
+    final uri = await FilePicker.saveFile(
+      fileName: safeName,
+      bytes: bytes,
+      mimeType: mime,
+    );
     return uri != null;
   }
 

@@ -142,11 +142,31 @@ class _CropResizeDialogState extends State<CropResizeDialog> {
     if (_aspectLocked) {
       final w = _parseRaw(_widthCtrl);
       if (w != null && w > 0) {
-        final targetH = (w / _aspectRatio)
-            .round()
-            .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        var targetH = (w / _aspectRatio).round();
+        int? adjustedW;
+        if (targetH > kCropResizeMaxDim) {
+          targetH = kCropResizeMaxDim;
+          adjustedW = (targetH * _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        } else if (targetH < kCropResizeMinDim && w >= kCropResizeMinDim) {
+          targetH = kCropResizeMinDim;
+          adjustedW = (targetH * _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        } else if (w > kCropResizeMaxDim) {
+          adjustedW = kCropResizeMaxDim;
+          targetH = (adjustedW / _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        }
         _syncing = true;
         _heightCtrl.text = '$targetH';
+        if (adjustedW != null && adjustedW != w) {
+          _widthCtrl.text = '$adjustedW';
+          _widthCtrl.selection =
+              TextSelection.collapsed(offset: _widthCtrl.text.length);
+        }
         _syncing = false;
       }
     }
@@ -158,11 +178,31 @@ class _CropResizeDialogState extends State<CropResizeDialog> {
     if (_aspectLocked) {
       final h = _parseRaw(_heightCtrl);
       if (h != null && h > 0) {
-        final targetW = (h * _aspectRatio)
-            .round()
-            .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        var targetW = (h * _aspectRatio).round();
+        int? adjustedH;
+        if (targetW > kCropResizeMaxDim) {
+          targetW = kCropResizeMaxDim;
+          adjustedH = (targetW / _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        } else if (targetW < kCropResizeMinDim && h >= kCropResizeMinDim) {
+          targetW = kCropResizeMinDim;
+          adjustedH = (targetW / _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        } else if (h > kCropResizeMaxDim) {
+          adjustedH = kCropResizeMaxDim;
+          targetW = (adjustedH * _aspectRatio)
+              .round()
+              .clamp(kCropResizeMinDim, kCropResizeMaxDim);
+        }
         _syncing = true;
         _widthCtrl.text = '$targetW';
+        if (adjustedH != null && adjustedH != h) {
+          _heightCtrl.text = '$adjustedH';
+          _heightCtrl.selection =
+              TextSelection.collapsed(offset: _heightCtrl.text.length);
+        }
         _syncing = false;
       }
     }

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 60 50" width="60" height="50">
+  <defs>
+    <radialGradient id="fezGrad" cx="40%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#FF3333"/>
+      <stop offset="50%" stop-color="#C00000"/>
+      <stop offset="100%" stop-color="#660000"/>
+    </radialGradient>
+    <filter id="fezShadow"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#000" flood-opacity="0.3"/></filter>
+  </defs>
+  <!-- Fez body: trapezoid with rounded top -->
+  <path d="M 16 42 L 20 12 Q 30 10 40 12 L 44 42 Q 30 46 16 42 Z" fill="url(#fezGrad)" filter="url(#fezShadow)"/>
+  <ellipse cx="30" cy="12" rx="10" ry="3.5" fill="#E60000"/>
+  <!-- Top button -->
+  <circle cx="30" cy="11" r="2.5" fill="#222"/>
+  <!-- Black tassel (püskül) hanging down right side -->
+  <path d="M 30 11 Q 38 14 43 24 Q 45 32 46 38" fill="none" stroke="#111" stroke-width="2.5" stroke-linecap="round"/>
+  <ellipse cx="46" cy="39" rx="3.5" ry="5" fill="#111"/>
+</svg>
