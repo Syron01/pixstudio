@@ -68,8 +68,7 @@ Raster polygonMask(int w, int h, List<Offset> pts) {
 
 /// Magic-wand contiguous selection starting at ([x], [y]) within [tolerance].
 /// Uses a scanline flood with a typed `Int32List` ring queue for 2048x2048+ speed.
-Raster wandMask(Raster composite, int x, int y, int tolerance) {
-  final w = composite.width, h = composite.height;
+Raster wandMask(Raster composite, int x, int y, int tolerance) {  final w = composite.width, h = composite.height;
   final m = Raster(w, h);
   if (w <= 0 || h <= 0 || x < 0 || y < 0 || x >= w || y >= h) return m;
 
@@ -173,6 +172,102 @@ void invertMask(Raster m) {
   }
 }
 
+/// Global ("color range") wand: selects every pixel within [tolerance] of the
+/// seed colour, connected or not.
+Raster wandMaskGlobal(Raster composite, int x, int y, int tolerance) {
+  final w = composite.width, h = composite.height;
+  final m = Raster(w, h);
+  if (w <= 0 || h <= 0 || x < 0 || y < 0 || x >= w || y >= h) return m;
+  final px = composite.bytes;
+  final out = m.bytes;
+  final i0 = (y * w + x) * 4;
+  final tr = px[i0], tg = px[i0 + 1], tb = px[i0 + 2], ta = px[i0 + 3];
+  for (var p = 0; p < w * h; p++) {
+    final i = p * 4;
+    final a = px[i + 3];
+    if ((a == 0 && ta == 0) ||
+        ((px[i] - tr).abs() <= tolerance &&
+            (px[i + 1] - tg).abs() <= tolerance &&
+            (px[i + 2] - tb).abs() <= tolerance &&
+            (a - ta).abs() <= tolerance)) {
+      out[i + 3] = 255;
+    }
+  }
+  return m;
+}
+
+/// Grows ([radius] > 0) or shrinks ([radius] < 0) the selection edge by that
+/// many pixels, ibis-style expand/contract on a hard alpha threshold.
+void expandMask(Raster m, int radius) {
+  if (radius == 0) return;
+  final w = m.width, h = m.height;
+  final n = w * h;
+  final src = Uint8List(n);
+  for (var p = 0; p < n; p++) {
+    src[p] = m.bytes[p * 4 + 3] >= 128 ? 1 : 0;
+  }
+  final grow = radius > 0;
+  final r = radius.abs();
+  if (!grow) {
+    for (var p = 0; p < n; p++) {
+      src[p] = 1 - src[p];
+    }
+  }
+  final out = _boxMax(src, w, h, r);
+  for (var p = 0; p < n; p++) {
+    final v = grow ? out[p] : 1 - out[p];
+    m.bytes[p * 4 + 3] = v == 1 ? 255 : 0;
+  }
+}
+
+/// Separable box maximum with a monotonic deque, O(w*h) regardless of radius.
+Uint8List _boxMax(Uint8List src, int w, int h, int r) {
+  final tmp = Uint8List(src.length);
+  final out = Uint8List(src.length);
+  final rows = Int32List(w + r + 1);
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    var head = 0, tail = 0;
+    for (var x = 0; x < w + r; x++) {
+      if (x < w) {
+        final v = src[row + x];
+        while (tail > head && src[row + rows[tail - 1]] <= v) {
+          tail--;
+        }
+        rows[tail++] = x;
+      }
+      final cx = x - r;
+      if (cx >= 0) {
+        while (rows[head] < cx - r) {
+          head++;
+        }
+        tmp[row + cx] = src[row + rows[head]];
+      }
+    }
+  }
+  final cols = Int32List(h + r + 1);
+  for (var x = 0; x < w; x++) {
+    var head = 0, tail = 0;
+    for (var y = 0; y < h + r; y++) {
+      if (y < h) {
+        final v = tmp[y * w + x];
+        while (tail > head && tmp[cols[tail - 1] * w + x] <= v) {
+          tail--;
+        }
+        cols[tail++] = y;
+      }
+      final cy = y - r;
+      if (cy >= 0) {
+        while (cols[head] < cy - r) {
+          head++;
+        }
+        out[cy * w + x] = tmp[cols[head] * w + x];
+      }
+    }
+  }
+  return out;
+}
+
 void featherMask(Raster m, int radius) {
   if (radius <= 0) return;
   final w = m.width, h = m.height;
@@ -251,11 +346,6 @@ Rect maskBounds(Raster m) {
   if (maxX < 0) return Rect.zero;
   return Rect.fromLTRB(minX.toDouble(), minY.toDouble(), (maxX + 1).toDouble(), (maxY + 1).toDouble());
 }
-
-/// Extracts only pixels selected by [mask] (multiplying source alpha by
-/// `maskAlpha / 255`) into a full-canvas raster matching [src]'s dimensions.
-Raster extractMasked(Raster src, Raster mask) => extractMaskedBounds(
-    src, mask, Rect.fromLTWH(0, 0, src.width.toDouble(), src.height.toDouble()));
 
 /// Extracts only pixels selected by [mask] inside [bounds] (multiplying source
 /// alpha by `maskAlpha / 255`) into a tight `bounds.width x bounds.height` raster.

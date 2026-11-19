@@ -21,6 +21,10 @@ List<ToolSpec> toolSpecs(BuildContext context) => [
   (ToolType.shape, Icons.category_rounded, tr(context, 'Shapes')),
   (ToolType.text, Icons.text_fields_rounded, tr(context, 'Text')),
   (ToolType.hand, Icons.pan_tool_rounded, tr(context, 'Hand')),
+  (ToolType.lassoFill, Icons.gesture, tr(context, 'Lasso fill')),
+  (ToolType.lassoEraser, Icons.cleaning_services_outlined,
+      tr(context, 'Lasso eraser')),
+  (ToolType.liquify, Icons.water_drop_outlined, tr(context, 'Liquify pen')),
 ];
 
 /// Keyboard shortcut label for each drawing tool, matching EditorScreen bindings.
@@ -36,6 +40,9 @@ String? toolShortcut(ToolType tool) => switch (tool) {
   ToolType.shape => 'R',
   ToolType.text => 'T',
   ToolType.hand => 'H',
+  ToolType.lassoFill => 'F',
+  ToolType.lassoEraser => null,
+  ToolType.liquify => 'L',
 };
 
 String _toolTooltip(ToolType tool, String label) {

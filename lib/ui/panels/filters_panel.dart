@@ -72,13 +72,14 @@ class _Param {
 }
 
 /// Filter groups, in the order they are shown. Every entry in [kFilterNames]
-/// appears in exactly one group (9 + 9 + 6 + 10 + 5 = 39).
+/// appears in exactly one group (10 + 9 + 6 + 10 + 5 = 40).
 const List<(String, List<String>)> _groups = [
   (
     'Adjust',
     [
       'brightness',
       'contrast',
+      'tone_curve',
       'levels',
       'auto_levels',
       'sharpen',
@@ -148,6 +149,7 @@ const Map<String, String> _labels = {
   'temperature': 'Temperature',
   'color_balance': 'Color balance',
   'levels': 'Levels',
+  'tone_curve': 'Tone curve',
   'invert': 'Invert',
   'grayscale': 'Grayscale',
   'sepia': 'Sepia',
@@ -188,6 +190,11 @@ const Map<String, List<_Param>> _schema = {
     _Param('black', 'Black', 0, 127, 0, integer: true),
     _Param('white', 'White', 129, 255, 255, integer: true),
     _Param('gamma', 'Gamma', 0.2, 3, 1),
+  ],
+  'tone_curve': [
+    _Param('shadows', 'Shadows', -1, 1, 0),
+    _Param('midtones', 'Midtones', -1, 1, 0),
+    _Param('highlights', 'Highlights', -1, 1, 0),
   ],
   'gradient_map': [],
   'blur': [_Param('radius', 'Radius', 1, 32, 4, integer: true)],
@@ -239,6 +246,7 @@ const Map<String, List<_Param>> _schema = {
 
 class _FxDockState extends State<FxDock> {
   String? _selected;
+  bool _applying = false;
   int _cat = 0;
   final Map<String, Map<String, double>> _params = {};
   final Map<int, List<ui.Image>> _catCache = {};
@@ -408,11 +416,20 @@ class _FxDockState extends State<FxDock> {
     setState(() => _selected = null);
   }
 
-  void _apply() {
+  Future<void> _apply() async {
     final name = _selected;
-    if (name == null) return;
-    widget.c.applyFilter(name, Map.of(_paramsFor(name)));
-    setState(() => _selected = null);
+    if (name == null || _applying) return;
+    setState(() => _applying = true);
+    try {
+      await widget.c.applyFilter(name, Map.of(_paramsFor(name)));
+    } finally {
+      if (mounted) {
+        setState(() {
+          _applying = false;
+          _selected = null;
+        });
+      }
+    }
   }
 
   @override
@@ -473,18 +490,28 @@ class _FxDockState extends State<FxDock> {
                                   const EdgeInsets.fromLTRB(12, 6, 12, 10),
                               child: Wrap(
                                 alignment: WrapAlignment.end,
+                                crossAxisAlignment: WrapCrossAlignment.center,
                                 spacing: 8,
                                 runSpacing: 8,
                                 children: [
+                                  if (_applying)
+                                    SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                        color: t.accent,
+                                      ),
+                                    ),
                                   PxPill(
                                     label: tr(context, 'Cancel'),
                                     filled: false,
-                                    onTap: _cancel,
+                                    onTap: _applying ? null : _cancel,
                                   ),
                                   PxPill(
                                     label: tr(context, 'Apply'),
                                     icon: Icons.check,
-                                    onTap: _apply,
+                                    onTap: _applying ? null : _apply,
                                   ),
                                 ],
                               ),

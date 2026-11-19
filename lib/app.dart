@@ -1,6 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'engine/document.dart';
+import 'platform/app_log.dart';
+import 'services/auth_service.dart';
+import 'services/cloud_sync.dart';
 import 'state/editor_controller.dart';
 import 'state/persistence.dart';
 import 'state/settings_controller.dart';
@@ -35,6 +40,8 @@ class _PixStudioAppState extends State<PixStudioApp> {
   void initState() {
     super.initState();
     settings.addListener(_onSettingsChanged);
+    unawaited(AuthService.instance.init());
+    unawaited(CloudSyncService.instance.loadPrefs());
   }
 
   @override
@@ -45,7 +52,28 @@ class _PixStudioAppState extends State<PixStudioApp> {
   }
 
   Future<void> _open(String id) async {
-    final doc = await store.load(id);
+    PaintDocument? doc;
+    try {
+      doc = await store.load(id);
+    } catch (err, st) {
+      AppLog.log('Project open failed: $id', err, st);
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr(ctx, 'Project could not be opened')),
+          content: Text(tr(ctx,
+              'The file may be damaged. A backup is used automatically when available.')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text(tr(ctx, 'Close')),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     if (doc == null || !mounted) return;
     await _pushEditor(doc, id);
   }
@@ -57,7 +85,12 @@ class _PixStudioAppState extends State<PixStudioApp> {
       store: store,
       undoBudgetMB: settings.undoBudgetMB,
     );
-    c.undo.budgetBytes = settings.undoBudgetMB * 1024 * 1024;
+    final maxLayers = doc.frames.fold<int>(
+        1, (m, f) => f.layers.length > m ? f.layers.length : m);
+    final recommended =
+        UndoStack.recommendedBudgetBytes(doc.width, doc.height, maxLayers);
+    final userBudget = settings.undoBudgetMB * 1024 * 1024;
+    c.undo.budgetBytes = userBudget < recommended ? userBudget : recommended;
     c.grid = settings.gridDefault;
     c.timelapseEnabled = settings.timelapseDefault;
     c.pressureEnabled = settings.pressureDefault;
@@ -69,11 +102,23 @@ class _PixStudioAppState extends State<PixStudioApp> {
     c.snapEnabled = settings.snapDefault;
     if (settings.userPalette != null) c.palette = settings.userPalette!;
     c.onPaletteChanged = settings.setPalette;
+    c.onSaved = () {
+      unawaited(CloudSyncService.instance.maybeAutoBackup(
+        store,
+        id,
+        c.doc.name,
+        width: c.doc.width,
+        height: c.doc.height,
+      ));
+    };
 
     void onSettings() {
       final newBudget = settings.undoBudgetMB * 1024 * 1024;
-      if (c.undo.budgetBytes != newBudget) {
-        c.undo.budgetBytes = newBudget;
+      final rec = UndoStack.recommendedBudgetBytes(
+          c.doc.width, c.doc.height, c.doc.frame.layers.length);
+      final capped = newBudget < rec ? newBudget : rec;
+      if (c.undo.budgetBytes != capped) {
+        c.undo.budgetBytes = capped;
       }
     }
 

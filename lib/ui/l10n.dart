@@ -32,6 +32,7 @@ const Map<String, String> _tr = {
   'Undo': 'Geri al',
   'Redo': 'Yinele',
   'Save': 'Kaydet',
+  'Layer changed, try again': 'Katman değişti, tekrar dene',
   'Cancel': 'Vazgeç',
   'Delete': 'Sil',
   'Duplicate': 'Çoğalt',
@@ -666,6 +667,86 @@ const Map<String, String> _tr = {
   'Top Left': 'Üst Sol',
   'Top Right': 'Üst Sağ',
   'Unchanged': 'Değişmedi',
+  // Save safety & project recovery
+  'Save failed': 'Kaydedilemedi',
+  'Changes could not be saved. What do you want to do?':
+      'Değişiklikler kaydedilemedi. Ne yapmak istersin?',
+  'Retry': 'Tekrar dene',
+  'Exit anyway': 'Yine de çık',
+  'Project could not be opened': 'Proje açılamadı',
+  'The file may be damaged. A backup is used automatically when available.':
+      'Dosya bozuk olabilir. Varsa yedek otomatik kullanılır.',
+  // Account & cloud
+  'Account': 'Hesap',
+  'Sign in with Google': 'Google ile giriş yap',
+  'Sign in to back up drawings and restore them on another device.':
+      'Çizimleri yedeklemek ve başka cihazda geri yüklemek için giriş yap.',
+  'Sign out': 'Çıkış yap',
+  'Auto backup': 'Otomatik yedek',
+  'Back up automatically after changes':
+      'Değişikliklerden sonra otomatik yedekle',
+  'Used': 'Kullanılan',
+  'Free plan: 1 GB shared storage': 'Ücretsiz plan: 1 GB ortak depolama',
+  'Delete account': 'Hesabı sil',
+  'Delete account? This removes cloud backups too.':
+      'Hesap silinsin mi? Bulut yedekleri de silinir.',
+  'Cloud backups': 'Bulut yedekleri',
+  'No cloud backups yet': 'Henüz bulut yedeği yok',
+  'Restore': 'Geri yükle',
+  'Refresh': 'Yenile',
+  'Share code': 'Paylaşım kodu',
+  'Codes are created from a project menu and expire after 30 days.':
+      'Kodlar proje menüsünden oluşturulur ve 30 gün sonra geçersiz olur.',
+  'Backed up to cloud': 'Buluta yedeklendi',
+  'Back up to cloud': 'Buluta yedekle',
+  'Create share code': 'Paylaşım kodu oluştur',
+  'Project is too large (max 8 MB)': 'Proje çok büyük (en fazla 8 MB)',
+  'Cloud backup failed': 'Bulut yedeği başarısız',
+  'Code not found or expired': 'Kod bulunamadı veya süresi doldu',
+  'Sign in required': 'Giriş gerekli',
+  // Drawing engine toasts
+  'Export failed': 'Dışa aktarılamadı',
+  'Fill failed': 'Doldurma başarısız',
+  'Filter failed': 'Filtre uygulanamadı',
+  'Active layer is empty': 'Etkin katman boş',
+  'Nothing to pick here': 'Burada renk yok',
+  'Large canvas: layer memory is getting high.':
+      'Büyük tuval: katman belleği artıyor.',
+  'Timelapse memory limit reached. Old frames are recycled.':
+      'Timelapse bellek sınırına ulaşıldı. Eski kareler geri dönüştürülüyor.',
+  'Autosave failed. Changes are kept and will retry.':
+      'Otomatik kaydetme başarısız. Değişiklikler korundu, yeniden denenecek.',
+  // ibisPaint parity batch
+  'Lasso fill': 'Kementle doldur',
+  'Lasso eraser': 'Kementle sil',
+  'Fill outside': 'Dışını doldur',
+  'Erase fill': 'Doldurarak sil',
+  'Global': 'Tüm tuval',
+  'Expand / contract': 'Genişlet / daralt',
+  'Polygon': 'Çokgen',
+  'Rounded rect': 'Yuvarlak dikdörtgen',
+  'Arrow': 'Ok',
+  'Speech bubble': 'Konuşma balonu',
+  'Sides': 'Kenar sayısı',
+  'Corner': 'Köşe',
+  'Tone curve': 'Ton eğrisi',
+  'Shadows': 'Gölgeler',
+  'Midtones': 'Orta tonlar',
+  'Highlights': 'Açık tonlar',
+  'Draw a loop; the enclosed area is filled with the current color.':
+      'Bir halka çiz; içi seçili renkle dolar.',
+  'Draw a loop; the enclosed area is erased.': 'Bir halka çiz; içi silinir.',
+  // Liquify & layer helpers
+  'Liquify pen': 'Sıvılaştırma kalemi',
+  'Push': 'İt',
+  'Twirl': 'Burgu',
+  'Pinch': 'Sıkıştır',
+  'Bloat': 'Şişir',
+  'Drag on the canvas to warp the active layer.':
+      'Etkin katmanı bükmek için tuvalde sürükle.',
+  'Add layer from canvas': 'Tuvalden katman ekle',
+  'Save layer as PNG': 'Katmanı PNG kaydet',
+  'From canvas': 'Tuvalden',
 };
 
 String tr(BuildContext context, String en) {

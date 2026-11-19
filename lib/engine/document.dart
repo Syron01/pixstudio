@@ -187,6 +187,17 @@ class UndoStack {
     _enforceBudget();
   }
 
+  /// RAM-aware ceiling: huge canvases and many layers must not let undo history
+  /// grow into OOM territory, no matter what the user picked in settings.
+  static int recommendedBudgetBytes(int width, int height, int layerCount) {
+    final full = width * height * 4;
+    final dynamicBudget =
+        math.max(96 * 1024 * 1024, full * (layerCount < 1 ? 1 : layerCount) * 4);
+    return dynamicBudget < defaultBudgetBytes
+        ? dynamicBudget
+        : defaultBudgetBytes;
+  }
+
   final List<UndoEntry> _undo = [];
   final List<UndoEntry> _redo = [];
   int _used = 0;
@@ -407,6 +418,10 @@ class UndoStack {
 
   void restore(PaintDocument doc, UndoEntry e) {
     doc.cancelPropertyGroup();
+    final oldLayers = <String, PaintLayer>{
+      for (var fi = 0; fi < doc.frames.length; fi++)
+        for (final l in doc.frames[fi].layers) _key(fi, l.id): l,
+    };
     doc.width = e.width;
     doc.height = e.height;
     doc.frames = e._frames
@@ -420,6 +435,8 @@ class UndoStack {
     for (var fi = 0; fi < doc.frames.length; fi++) {
       for (final l in doc.frames[fi].layers) {
         final key = _key(fi, l.id);
+        final old = oldLayers[key];
+        var changed = old == null || !identical(old.raster, l.raster);
         final saved = e.pixels[key] ?? e.pixels[l.id];
         if (saved != null) {
           if (l.raster.bytes.length != saved.length ||
@@ -430,13 +447,30 @@ class UndoStack {
           } else {
             l.raster.bytes.setAll(0, saved);
           }
+          changed = true;
         } else {
           final reg = e.regions[key] ?? e.regions[l.id];
-          if (reg != null) _applyRegion(l.raster, reg);
+          if (reg != null) {
+            _applyRegion(l.raster, reg);
+            changed = true;
+          }
         }
-        // Always bump version monotonically so CanvasView/LayersPanel refresh
-        // for both pixel and structural (visibility/opacity/blend/order) restores.
-        l.bump();
+        if (!changed && old != null) {
+          changed = old.name != l.name ||
+              old.opacity != l.opacity ||
+              old.blend != l.blend ||
+              old.visible != l.visible ||
+              old.locked != l.locked ||
+              old.alphaLock != l.alphaLock ||
+              old.clipped != l.clipped;
+        }
+        if (changed) {
+          l.bump();
+        } else if (old != null) {
+          // Keep the live version so cached GPU textures stay valid: re-decoding
+          // every layer on undo is what made 4K documents freeze.
+          l.version = old.version;
+        }
       }
     }
     doc.touch();

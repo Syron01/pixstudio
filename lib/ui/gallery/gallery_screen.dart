@@ -3,12 +3,15 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../core/raster.dart';
 import '../../engine/document.dart';
 import '../../platform/export.dart';
+import '../../services/cloud_sync.dart';
 import '../../state/persistence.dart';
 import '../../state/settings_controller.dart';
+import '../dialogs/cloud_sync_sheet.dart';
 import '../glass.dart';
 import '../l10n.dart';
 import '../theme.dart';
@@ -152,6 +155,76 @@ class _GalleryScreenState extends State<GalleryScreen>
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _openCloud() async {
+    await showCloudSyncSheet(context, widget.store, onChanged: _refresh);
+    if (mounted) _refresh();
+  }
+
+  Future<void> _backupProject(ProjectMeta meta) async {
+    final svc = CloudSyncService.instance;
+    final ok = await svc.backup(widget.store, meta.id, meta.name,
+        width: meta.width, height: meta.height);
+    if (!mounted) return;
+    if (ok) {
+      _toast(tr(context, 'Backed up to cloud'));
+    } else if (svc.error == 'sign-in-required') {
+      await _openCloud();
+    } else {
+      _toast(svc.error == 'too-large'
+          ? tr(context, 'Project is too large (max 8 MB)')
+          : tr(context, 'Cloud backup failed'));
+    }
+  }
+
+  Future<void> _shareProject(ProjectMeta meta) async {
+    final svc = CloudSyncService.instance;
+    final code = await svc.share(widget.store, meta.id, meta.name);
+    if (!mounted) return;
+    if (code == null) {
+      if (svc.error == 'sign-in-required') {
+        await _openCloud();
+      } else {
+        _toast(tr(context, 'Cloud backup failed'));
+      }
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr(ctx, 'Share code')),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SelectableText(
+              code,
+              style: Px.body(ctx, 26,
+                  weight: FontWeight.w700, color: Px.of(ctx).text),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              tr(ctx, 'Codes are created from a project menu and expire after 30 days.'),
+              style: Px.body(ctx, 12, color: Px.of(ctx).muted),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: code));
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: Text(tr(ctx, 'Copy')),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: Text(tr(ctx, 'Close')),
+          ),
+        ],
+      ),
+    );
   }
 
   void _toast(String message) {
@@ -367,6 +440,10 @@ class _GalleryScreenState extends State<GalleryScreen>
         await _duplicate([meta]);
       case 'png':
         await _exportPng(meta);
+      case 'cloud':
+        await _backupProject(meta);
+      case 'share':
+        await _shareProject(meta);
       case 'import':
         await _importPhotoAsProject();
       case 'delete':
@@ -560,6 +637,15 @@ class _GalleryScreenState extends State<GalleryScreen>
                         color: t.onBar,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: tr(context, 'Cloud'),
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 44,
+                    ),
+                    icon: Icon(Icons.cloud_outlined, color: t.link),
+                    onPressed: _openCloud,
                   ),
                   TextButton(
                     onPressed: selectEnabled ? _toggleSelectMode : null,
@@ -953,8 +1039,21 @@ Raster _makeThumbnail(PaintDocument doc) {
     out.bytes[i + 2] = 255;
     out.bytes[i + 3] = 255;
   }
-  for (final l in doc.layers) {
-    if (l.visible) out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+  for (var i = 0; i < doc.layers.length; i++) {
+    final l = doc.layers[i];
+    if (l.clipped && i > 0) {
+      if (!l.visible) continue;
+      var baseIdx = i - 1;
+      while (baseIdx > 0 && doc.layers[baseIdx].clipped) {
+        baseIdx--;
+      }
+      if (!doc.layers[baseIdx].visible) continue;
+      out.composite(l.raster,
+          opacity: l.opacity, mode: l.blend, mask: doc.layers[baseIdx].raster);
+    } else {
+      if (!l.visible) continue;
+      out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+    }
   }
   final scale = 256 / math.max(doc.width, doc.height);
   return out.resized(
@@ -972,8 +1071,21 @@ Uint8List _encodePng(PaintDocument doc) {
     out.bytes[i + 2] = 255;
     out.bytes[i + 3] = 255;
   }
-  for (final l in doc.layers) {
-    if (l.visible) out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+  for (var i = 0; i < doc.layers.length; i++) {
+    final l = doc.layers[i];
+    if (l.clipped && i > 0) {
+      if (!l.visible) continue;
+      var baseIdx = i - 1;
+      while (baseIdx > 0 && doc.layers[baseIdx].clipped) {
+        baseIdx--;
+      }
+      if (!doc.layers[baseIdx].visible) continue;
+      out.composite(l.raster,
+          opacity: l.opacity, mode: l.blend, mask: doc.layers[baseIdx].raster);
+    } else {
+      if (!l.visible) continue;
+      out.composite(l.raster, opacity: l.opacity, mode: l.blend);
+    }
   }
   return out.encodePng();
 }
@@ -1087,7 +1199,7 @@ class _ArtTile extends StatefulWidget {
 }
 
 class _ArtTileState extends State<_ArtTile> {
-  late Future<File?> _thumb;
+  Future<Uint8List?> _thumb = Future.value();
 
   @override
   void initState() {
@@ -1095,13 +1207,16 @@ class _ArtTileState extends State<_ArtTile> {
     _thumb = _loadThumb();
   }
 
-  Future<File?> _loadThumb({bool evict = false}) async {
+  // Read fresh bytes instead of building a FileImage: thumb.png is rewritten
+  // in place on save, and the path-keyed image cache kept serving the old one.
+  Future<Uint8List?> _loadThumb() async {
     final file = await widget.store.thumbFile(widget.meta.id);
     if (!await file.exists()) return null;
-    if (evict) {
-      await FileImage(file).evict();
+    try {
+      return await file.readAsBytes();
+    } catch (_) {
+      return null;
     }
-    return file;
   }
 
   @override
@@ -1109,7 +1224,7 @@ class _ArtTileState extends State<_ArtTile> {
     super.didUpdateWidget(old);
     if (old.meta.modified != widget.meta.modified || old.meta.id != widget.meta.id) {
       setState(() {
-        _thumb = _loadThumb(evict: true);
+        _thumb = _loadThumb();
       });
     }
   }
@@ -1155,13 +1270,13 @@ class _ArtTileState extends State<_ArtTile> {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  FutureBuilder<File?>(
+                  FutureBuilder<Uint8List?>(
                     future: _thumb,
                     builder: (context, snap) {
-                      final file = snap.data;
-                      if (file == null) return _placeholder();
-                      return Image.file(
-                        file,
+                      final bytes = snap.data;
+                      if (bytes == null) return _placeholder();
+                      return Image.memory(
+                        bytes,
                         fit: BoxFit.contain,
                         gaplessPlayback: true,
                         errorBuilder: (context, _, _) => _placeholder(),
@@ -1412,6 +1527,18 @@ class _ProjectActionsSheet extends StatelessWidget {
                     icon: Icons.ios_share_rounded,
                     label: tr(context, 'Save Image (PNG)'),
                     value: 'png',
+                  ),
+                  _actionRow(
+                    context,
+                    icon: Icons.cloud_upload_outlined,
+                    label: tr(context, 'Back up to cloud'),
+                    value: 'cloud',
+                  ),
+                  _actionRow(
+                    context,
+                    icon: Icons.link_rounded,
+                    label: tr(context, 'Create share code'),
+                    value: 'share',
                   ),
                   _actionRow(
                     context,

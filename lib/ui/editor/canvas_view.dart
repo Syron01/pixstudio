@@ -3,7 +3,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show Listenable, ValueListenable;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueListenable, compute;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
@@ -13,6 +14,7 @@ import '../../core/raster.dart';
 import '../../engine/brush.dart';
 import '../../engine/dabs.dart';
 import '../../engine/document.dart';
+import '../../platform/app_log.dart';
 import '../../state/editor_controller.dart';
 import '../l10n.dart';
 import '../theme.dart';
@@ -46,6 +48,7 @@ class _ImgCache {
   int decodedVersion = -1;
   int? inFlightVersion;
   int decodeGen = 0;
+  int decodeFailures = 0;
   ui.Image? image;
 }
 
@@ -102,7 +105,7 @@ class _CanvasViewState extends State<CanvasView>
   final Map<int, _OnionCache> _onion = {};
   ui.Image? _checker;
   late final Ticker _ants;
-  int _antPhase = 0;
+  final ValueNotifier<int> _antsNotifier = ValueNotifier<int>(0);
   final Map<int, Offset> _pointers = {};
   final Map<int, Offset> _lastPtrPos = {};
   final Map<int, int> _lastPtrMicros = {};
@@ -137,10 +140,18 @@ class _CanvasViewState extends State<CanvasView>
   late Listenable _repaintListenable;
   final _DabAtlasScratch _atlasScratch = _DabAtlasScratch();
 
+  // GPU copy of the selection mask so live dabs can be clipped exactly like
+  // the commit path clips them.
+  ui.Image? _selMaskImage;
+  int _selMaskRev = -1;
+  Raster? _selMaskSource;
+  bool _selMaskLoading = false;
+
   // Zero-flicker queue of committed strokes awaiting raster->ui.Image decode
   final List<_PendingCommit> _pendingCommits = [];
-  int _lastUndoCount = 0;
+  int _lastUndoSerial = 0;
   int _lastFrameIndex = 0;
+  int _lastPickMicros = 0;
   bool _wasTransforming = false;
   final Map<String, int> _lastLayerVersions = {};
 
@@ -159,14 +170,15 @@ class _CanvasViewState extends State<CanvasView>
       if (c.selection != null ||
           c.liveSelect != null ||
           c.liveLasso.isNotEmpty) {
-        if (mounted) setState(() => _antPhase++);
+        // Repaints only the selection overlay, not the whole canvas.
+        _antsNotifier.value++;
       }
     });
     // Only start ants ticker if selection is actually active
     if (c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty) {
       _ants.start();
     }
-    _lastUndoCount = c.undo.undoCount;
+    _lastUndoSerial = c.undoSerial;
     _lastFrameIndex = c.doc.frameIndex;
     _wasTransforming = c.transforming;
     for (final l in c.doc.layers) {
@@ -180,7 +192,7 @@ class _CanvasViewState extends State<CanvasView>
     c.addListener(_onController);
     _makeChecker();
     // Prewarm sprite for current brush
-    final sprite = getSprite(c.brush, c.brushSize);
+    final sprite = getSprite(c.brush);
     sprite.image().then((img) {
       _sprites[sprite] = img;
       _onGpuDecoded();
@@ -192,7 +204,7 @@ class _CanvasViewState extends State<CanvasView>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.c != widget.c) {
       oldWidget.c.removeListener(_onController);
-      _lastUndoCount = widget.c.undo.undoCount;
+      _lastUndoSerial = widget.c.undoSerial;
       _lastFrameIndex = widget.c.doc.frameIndex;
       _wasTransforming = widget.c.transforming;
       _lastLayerVersions.clear();
@@ -246,13 +258,13 @@ class _CanvasViewState extends State<CanvasView>
   }
 
   void _onController() {
-    final curUndo = c.undo.undoCount;
-    if (curUndo != _lastUndoCount) {
+    final curUndo = c.undoSerial;
+    if (curUndo != _lastUndoSerial) {
       // An undo/redo occurred: discard uncommitted overlay dabs immediately so
       // undone/redone strokes don't linger while the restored raster decodes.
       _pendingCommits.clear();
     }
-    _lastUndoCount = curUndo;
+    _lastUndoSerial = curUndo;
 
     if (c.doc.frameIndex != _lastFrameIndex) {
       // Switched frame (gotoFrame): clear pending commits so previous frame's
@@ -279,6 +291,7 @@ class _CanvasViewState extends State<CanvasView>
     }
 
     _pruneDeadCaches();
+    _pruneOnionCache();
 
     final hasSelect =
         c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty;
@@ -316,9 +329,35 @@ class _CanvasViewState extends State<CanvasView>
     _pendingCommits.removeWhere((e) => !liveIds.contains(e.layerId));
   }
 
+  /// Keeps at most three onion-skin textures around the current frame and
+  /// caps their total bytes; unvisited frames used to pin GBs of GPU memory.
+  void _pruneOnionCache() {
+    if (_onion.isEmpty) return;
+    final current = c.doc.frameIndex;
+    final keys = _onion.keys.toList()
+      ..sort((a, b) => (a - current).abs().compareTo((b - current).abs()));
+    var kept = 0;
+    var bytes = 0;
+    for (final k in keys) {
+      final cache = _onion[k]!;
+      final img = cache.image;
+      final size = img == null ? 0 : img.width * img.height * 4;
+      kept++;
+      bytes += size;
+      if (kept > 3 || bytes > 96 * 1024 * 1024) {
+        _disposeImageDeferred(cache.image);
+        cache.image = null;
+        _onion.remove(k);
+        bytes -= size;
+        kept--;
+      }
+    }
+  }
+
   @override
   void dispose() {
     _ants.dispose();
+    _antsNotifier.dispose();
     _pressTimer?.cancel();
     _quickShapeTimer?.cancel();
     c.removeListener(_onController);
@@ -330,6 +369,8 @@ class _CanvasViewState extends State<CanvasView>
     for (final entry in _onion.values) {
       entry.image?.dispose();
     }
+    _selMaskImage?.dispose();
+    _selMaskImage = null;
     _checker?.dispose();
     super.dispose();
   }
@@ -351,14 +392,22 @@ class _CanvasViewState extends State<CanvasView>
       final rasterChanged = !identical(l.raster, cache.latestRaster);
       cache.latestVersion = l.version;
       cache.latestRaster = l.raster;
-      if (sizeChanged || rasterChanged) {
+      if (sizeChanged) {
         cache.width = l.raster.width;
         cache.height = l.raster.height;
         cache.decodedVersion = -1;
         cache.inFlightVersion = null;
         cache.decodeGen++;
+        cache.decodeFailures = 0;
         _disposeImageDeferred(cache.image);
         cache.image = null;
+      } else if (rasterChanged) {
+        cache.decodedVersion = -1;
+        cache.inFlightVersion = null;
+        cache.decodeGen++;
+        cache.decodeFailures = 0;
+        // Keep the last good texture until the replacement lands; dropping it
+        // here made committed strokes flash to empty.
       }
     }
     if (cache.decodedVersion == l.version &&
@@ -377,11 +426,14 @@ class _CanvasViewState extends State<CanvasView>
     final raster = cache.latestRaster;
     final gen = cache.decodeGen;
     cache.inFlightVersion = requestedVersion;
-    raster.toUiImage().then((img) {
+    raster
+        .toUiImage(offThread: raster.byteLength > (8 << 20))
+        .then<void>((img) {
       if (!mounted || _layers[key] != cache || gen != cache.decodeGen) {
         img.dispose();
         return;
       }
+      cache.decodeFailures = 0;
       if ((requestedVersion == cache.latestVersion &&
               identical(raster, cache.latestRaster)) ||
           cache.image == null) {
@@ -402,6 +454,17 @@ class _CanvasViewState extends State<CanvasView>
         _startLayerDecode(key, cache);
       }
       _onGpuDecoded();
+    }, onError: (Object err, StackTrace st) {
+      if (!mounted || _layers[key] != cache || gen != cache.decodeGen) return;
+      cache.inFlightVersion = null;
+      cache.decodeFailures++;
+      AppLog.log('Layer texture decode failed', err, st);
+      if (cache.decodeFailures > 3) return;
+      Future<void>.delayed(Duration(milliseconds: 300 * cache.decodeFailures),
+          () {
+        if (!mounted || _layers[key] != cache || gen != cache.decodeGen) return;
+        if (cache.inFlightVersion == null) _startLayerDecode(key, cache);
+      });
     });
   }
 
@@ -413,6 +476,53 @@ class _CanvasViewState extends State<CanvasView>
       _onGpuDecoded();
     });
     return null;
+  }
+
+  /// GPU texture of the active selection mask, decoded lazily per revision.
+  ui.Image? _selectionMaskImage() {
+    final sel = c.selection;
+    if (sel == null) {
+      if (_selMaskImage != null) {
+        _disposeImageDeferred(_selMaskImage);
+        _selMaskImage = null;
+      }
+      _selMaskRev = -1;
+      _selMaskSource = null;
+      return null;
+    }
+    if (_selMaskImage != null &&
+        _selMaskRev == c.selectionRev &&
+        identical(_selMaskSource, sel)) {
+      return _selMaskImage;
+    }
+    if (!_selMaskLoading) {
+      _selMaskLoading = true;
+      final rev = c.selectionRev;
+      // The mask bytes are copied synchronously by toUiImage, so mutating the
+      // mask later cannot corrupt the pending texture.
+      sel.toUiImage().then((img) {
+        _selMaskLoading = false;
+        if (!mounted) {
+          img.dispose();
+          return;
+        }
+        if (!identical(c.selection, sel) || rev != c.selectionRev) {
+          img.dispose();
+          _onGpuDecoded();
+          return;
+        }
+        final old = _selMaskImage;
+        _selMaskImage = img;
+        _selMaskRev = rev;
+        _selMaskSource = sel;
+        if (old != null && old != img) _disposeImageDeferred(old);
+        _onGpuDecoded();
+      }, onError: (Object err, StackTrace st) {
+        _selMaskLoading = false;
+        AppLog.log('Selection mask decode failed', err, st);
+      });
+    }
+    return _selMaskImage;
   }
 
   ui.Image? _onionImage(int frameIndex) {
@@ -433,13 +543,21 @@ class _CanvasViewState extends State<CanvasView>
     }
     if (!cache.loading) {
       cache.loading = true;
-      final comp = Raster(c.doc.width, c.doc.height);
-      for (final l in frame.layers) {
-        if (l.visible) {
-          comp.composite(l.raster, opacity: l.opacity, mode: l.blend);
-        }
-      }
-      comp.toUiImage().then((img) {
+      final tuples = [
+        for (final l in frame.layers)
+          (
+            raster: l.raster,
+            opacity: l.opacity,
+            mode: l.blend,
+            visible: l.visible,
+            clipped: l.clipped,
+          ),
+      ];
+      // Compositing this frame inside paint() froze the UI on large documents;
+      // do it on a worker isolate instead.
+      compute(_onionJob, (tuples, c.doc.width, c.doc.height))
+          .then((comp) => comp.toUiImage(offThread: true))
+          .then((img) {
         if (!mounted) {
           img.dispose();
           return;
@@ -453,6 +571,9 @@ class _CanvasViewState extends State<CanvasView>
         } else {
           img.dispose();
         }
+      }, onError: (Object err, StackTrace st) {
+        cache?.loading = false;
+        AppLog.log('Onion skin composite failed', err, st);
       });
     }
     return cache.image;
@@ -512,7 +633,10 @@ class _CanvasViewState extends State<CanvasView>
       t == ToolType.smudge ||
       t == ToolType.eraser ||
       t == ToolType.shape ||
-      t == ToolType.fill;
+      t == ToolType.fill ||
+      t == ToolType.lassoFill ||
+      t == ToolType.lassoEraser ||
+      t == ToolType.liquify;
 
   void _cancelQuickShapeTimer() {
     _quickShapeTimer?.cancel();
@@ -528,24 +652,38 @@ class _CanvasViewState extends State<CanvasView>
   void _onQuickShapeHold() {
     _quickShapeTimer = null;
     if (!_drawing || _quickPicking) return;
-    if (c.quickShapeEnabled && !c.quickShapeSnapped) {
-      if (c.trySnapQuickShape() && mounted) {
-        setState(() {});
-      }
+    if (!c.quickShapeEnabled || c.quickShapeSnapped) return;
+    if (c.trySnapQuickShape()) {
+      // The stroke is locked into the shape: a long-press eyedropper must not
+      // fire after it and discard the snapped shape on release.
+      _pressTimer?.cancel();
+      _pressTimer = null;
+      _pendingDown = null;
+      if (mounted) setState(() {});
+    } else {
+      // Not enough points yet: keep watching while the user holds still.
+      _restartQuickShapeTimer();
     }
   }
 
-  /// Drops pending timers and ends an eyedropper in progress.
-  void _abandonPress() {
+  /// Drops pending timers and aborts the press. Cancels an eyedropper in
+  /// progress without applying the sampled colour unless [applyPick] is set.
+  void _abandonPress({bool applyPick = false}) {
     _pressTimer?.cancel();
     _pressTimer = null;
     _cancelQuickShapeTimer();
     _pendingDown = null;
     if (_quickPicking) {
       _quickPicking = false;
+      final prev = _prePickColor;
       _prePickColor = null;
       _loupeAt = null;
-      c.endQuickPick();
+      if (applyPick) {
+        c.endQuickPick();
+      } else {
+        if (prev != null) c.color = prev;
+        c.cancelQuickPick();
+      }
     }
   }
 
@@ -553,13 +691,14 @@ class _CanvasViewState extends State<CanvasView>
     _pressTimer = null;
     _cancelQuickShapeTimer();
     final at = _pendingDown;
-    if (at == null || !_drawing) return;
+    if (at == null || !_drawing || c.quickShapeSnapped) return;
     _pendingDown = null;
-    // Cancel the initial tap dab and switch smoothly to eyedropper loupe
-    c.cancelStroke();
+    // Keep the in-progress stroke alive: releasing picks the colour, but any
+    // further movement resumes drawing instead of losing the stroke.
     _prePickColor = c.color;
     _quickPicking = true;
     _loupeAt = _downScreen;
+    _lastPickMicros = 0;
     c.startQuickPick(at);
     if (mounted) setState(() {});
   }
@@ -579,6 +718,9 @@ class _CanvasViewState extends State<CanvasView>
           _isPalmRejectedTool(c.tool)) {
         _touchPanning = true;
         _lastCenter = e.localPosition;
+      } else if (c.filtering || c.busyFilling) {
+        // A filter/fill is still computing from an older pixel snapshot;
+        // anything drawn now would be overwritten when the result lands.
       } else {
         final rulerHit = _hitRulerHandle(e.localPosition);
         if (rulerHit != _RulerDragMode.none) {
@@ -608,11 +750,10 @@ class _CanvasViewState extends State<CanvasView>
       if (_drawing) {
         // A second finger turns the gesture into navigation: drop the
         // in-progress stroke so no half-applied preview stays behind.
-        final started = !_quickPicking;
         _abandonPress();
         _drawing = false;
         _cursorNotifier.value = null;
-        if (started) c.cancelStroke();
+        c.cancelStroke();
       }
       _touchPanning = false;
       _rulerDrag = _RulerDragMode.none;
@@ -697,7 +838,12 @@ class _CanvasViewState extends State<CanvasView>
       final center = (pts[0] + pts[1]) / 2;
       final dist = (pts[0] - pts[1]).distance;
       final angle = math.atan2(pts[0].dy - pts[1].dy, pts[0].dx - pts[1].dx);
-      if ((center - _lastCenter).distance > 6 || (dist - _lastDist).abs() > 6) {
+      var dAngle = (angle - _lastAngle) * 180 / math.pi;
+      if (dAngle > 180) dAngle -= 360;
+      if (dAngle < -180) dAngle += 360;
+      if ((center - _lastCenter).distance > 6 ||
+          (dist - _lastDist).abs() > 6 ||
+          dAngle.abs() > 1.5) {
         _tapMoved = true;
       }
       c.pan += center - _lastCenter;
@@ -706,9 +852,6 @@ class _CanvasViewState extends State<CanvasView>
         c.zoom = (c.zoom * (dist / _lastDist)).clamp(0.02, 64.0);
         c.pan = center + (c.pan - center) * (c.zoom / oldZoom);
       }
-      var dAngle = (angle - _lastAngle) * 180 / math.pi;
-      if (dAngle > 180) dAngle -= 360;
-      if (dAngle < -180) dAngle += 360;
       _rawRotation += dAngle;
       final wasRotated = c.rotation.abs() >= 0.5;
       if (c.snapEnabled) {
@@ -743,8 +886,23 @@ class _CanvasViewState extends State<CanvasView>
       _cursorNotifier.value = e.localPosition;
       final canvas = c.screenToCanvas(e.localPosition);
       if (_quickPicking) {
-        _loupeAt = e.localPosition;
-        c.updateQuickPick(canvas);
+        if ((e.localPosition - _downScreen).distance > _kPressSlop) {
+          // Movement wins over the eyedropper: resume the stroke untouched.
+          _quickPicking = false;
+          _loupeAt = null;
+          final prev = _prePickColor;
+          _prePickColor = null;
+          if (prev != null) c.color = prev;
+          c.cancelQuickPick();
+          c.pointerMove(canvas, _pressure(e, isMove: true));
+        } else {
+          _loupeAt = e.localPosition;
+          final now = DateTime.now().microsecondsSinceEpoch;
+          if (now - _lastPickMicros >= 50000) {
+            _lastPickMicros = now;
+            c.updateQuickPick(canvas);
+          }
+        }
       } else {
         if (_pressTimer != null &&
             (e.localPosition - _downScreen).distance > _kPressSlop) {
@@ -784,7 +942,8 @@ class _CanvasViewState extends State<CanvasView>
         _pendingDown = null;
         final at = c.screenToCanvas(e.localPosition);
         if (_quickPicking) {
-          _abandonPress();
+          _abandonPress(applyPick: true);
+          c.cancelStroke();
         } else {
           final hasLive = c.liveDabs.isNotEmpty && c.liveBrush != null;
           final layer = c.doc.activeLayer;
@@ -845,9 +1004,8 @@ class _CanvasViewState extends State<CanvasView>
       _cancelQuickShapeTimer();
       if (_drawing) {
         _drawing = false;
-        final started = !_quickPicking;
         _abandonPress();
-        if (started) c.cancelStroke();
+        c.cancelStroke();
       } else if (wasNavigating) {
         c.notify();
       }
@@ -910,14 +1068,27 @@ class _CanvasViewState extends State<CanvasView>
                       layerImage: _layerImage,
                       spriteImage: _spriteImage,
                       onionImage: _onionImage,
+                      selectionImage: _selectionMaskImage,
                       checker: _checker,
-                      antPhase: _antPhase,
                       tick: c.tick,
                       strokeTick: c.strokeNotifier.value,
                       cursorNotifier: _cursorNotifier,
                       pendingCommits: _pendingCommits,
                       atlasScratch: _atlasScratch,
                       imageDecodeTick: _imageDecodeTick,
+                    ),
+                    size: Size.infinite,
+                  ),
+                ),
+              ),
+            ),
+            Positioned.fill(
+              child: IgnorePointer(
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    painter: _SelectionAntsPainter(
+                      c: c,
+                      repaint: _antsNotifier,
                     ),
                     size: Size.infinite,
                   ),
@@ -1111,8 +1282,8 @@ class _CanvasPainter extends CustomPainter {
     required this.layerImage,
     required this.spriteImage,
     required this.onionImage,
+    required this.selectionImage,
     required this.checker,
-    required this.antPhase,
     required this.tick,
     required this.strokeTick,
     required this.cursorNotifier,
@@ -1126,8 +1297,8 @@ class _CanvasPainter extends CustomPainter {
   final ui.Image? Function(PaintLayer) layerImage;
   final ui.Image? Function(DabSprite) spriteImage;
   final ui.Image? Function(int) onionImage;
+  final ui.Image? Function() selectionImage;
   final ui.Image? checker;
-  final int antPhase;
   final int tick;
   final int strokeTick;
   final ValueListenable<Offset?> cursorNotifier;
@@ -1222,8 +1393,25 @@ class _CanvasPainter extends CustomPainter {
             ),
           );
           if (simg != null) {
-            if (clipBaseImg != null) {
-              canvas.saveLayer(bounds, layerPaint);
+            final tfOffset = c.selection != null
+                ? c.transformBounds.topLeft
+                : Offset.zero;
+            canvas.saveLayer(bounds, layerPaint);
+            // Keep the rest of the layer visible while transforming: draw the
+            // layer, cut the lifted content out at its original spot, then
+            // draw it at the transformed position.
+            final baseImg = layerImage(l);
+            if (baseImg != null) {
+              canvas.drawImage(
+                baseImg,
+                Offset.zero,
+                Paint()..filterQuality = FilterQuality.low,
+              );
+              canvas.drawImage(
+                simg,
+                tfOffset,
+                Paint()..blendMode = ui.BlendMode.dstOut,
+              );
             }
             canvas.save();
             final a = c.transform;
@@ -1247,15 +1435,10 @@ class _CanvasPainter extends CustomPainter {
                 1,
               ]),
             );
-            final tfOffset = c.selection != null
-                ? c.transformBounds.topLeft
-                : Offset.zero;
             canvas.drawImage(
               simg,
               tfOffset,
-              clipBaseImg != null
-                  ? (Paint()..filterQuality = filterQuality)
-                  : layerPaint,
+              Paint()..filterQuality = filterQuality,
             );
             canvas.restore();
             if (clipBaseImg != null) {
@@ -1264,8 +1447,8 @@ class _CanvasPainter extends CustomPainter {
                 Offset.zero,
                 Paint()..blendMode = ui.BlendMode.dstIn,
               );
-              canvas.restore();
             }
+            canvas.restore();
           }
         }
         continue;
@@ -1274,15 +1457,27 @@ class _CanvasPainter extends CustomPainter {
       final img = layerImage(l);
       var hasPending = false;
       var pendingErase = false;
+      var pendingBlend = false;
       for (final e in pendingCommits) {
         if (e.layerId == l.id) {
           hasPending = true;
-          if (e.brush.erase) pendingErase = true;
+          if (e.brush.erase) {
+            pendingErase = true;
+          } else if (e.brush.blend != PixBlend.normal) {
+            pendingBlend = true;
+          }
         }
       }
       final hasLive =
           isActive && c.liveDabs.isNotEmpty && c.liveBrush != null;
       final liveErase = hasLive && c.liveBrush!.erase;
+      final liveBlend =
+          hasLive && !liveErase && c.liveBrush!.blend != PixBlend.normal;
+      // Live preview honours the masks the commit path applies (selection and
+      // alpha lock); without them strokes visibly snap back on release.
+      final selImg = (hasLive || hasPending) ? selectionImage() : null;
+      final liveMasked =
+          hasLive && (selImg != null || (l.alphaLock && img != null));
 
       // ZERO-GPU-ALLOCATION FAST PATH: If not clipped, not erasing, and
       // (no active/pending dabs OR normal blend at full opacity), draw
@@ -1290,6 +1485,9 @@ class _CanvasPainter extends CustomPainter {
       final needsSaveLayer = clipBaseImg != null ||
           pendingErase ||
           liveErase ||
+          pendingBlend ||
+          liveBlend ||
+          liveMasked ||
           ((hasPending || hasLive) &&
               (l.opacity < 0.999 || l.blend != PixBlend.normal));
 
@@ -1313,7 +1511,34 @@ class _CanvasPainter extends CustomPainter {
         }
       }
       if (hasLive) {
-        _drawDabsBatch(canvas, c.liveDabs, c.liveBrush!, spriteImage);
+        if (liveMasked) {
+          canvas.saveLayer(
+            bounds,
+            Paint()
+              ..blendMode = liveErase
+                  ? ui.BlendMode.dstOut
+                  : ui.BlendMode.srcOver,
+          );
+          _drawDabsBatch(canvas, c.liveDabs, c.liveBrush!, spriteImage,
+              blendOverride: ui.BlendMode.srcOver);
+          if (l.alphaLock && img != null) {
+            canvas.drawImage(
+              img,
+              Offset.zero,
+              Paint()..blendMode = ui.BlendMode.dstIn,
+            );
+          }
+          if (selImg != null) {
+            canvas.drawImage(
+              selImg,
+              Offset.zero,
+              Paint()..blendMode = ui.BlendMode.dstIn,
+            );
+          }
+          canvas.restore();
+        } else {
+          _drawDabsBatch(canvas, c.liveDabs, c.liveBrush!, spriteImage);
+        }
       }
       if (clipBaseImg != null) {
         canvas.drawImage(
@@ -1330,7 +1555,6 @@ class _CanvasPainter extends CustomPainter {
     if (c.grid) _drawGrid(canvas, bounds);
     _drawRulerGuides(canvas, bounds);
     _drawLiveShape(canvas);
-    _drawSelection(canvas);
     _drawTransform(canvas, bounds);
     canvas.restore();
 
@@ -1377,14 +1601,21 @@ class _CanvasPainter extends CustomPainter {
     Canvas canvas,
     List<Dab> dabs,
     BrushDef brush,
-    ui.Image? Function(DabSprite) spriteImage,
-  ) {
+    ui.Image? Function(DabSprite) spriteImage, {
+    ui.BlendMode? blendOverride,
+  }) {
     if (dabs.isEmpty) return;
     final isErase = brush.erase;
     final isSmudge = brush.smudge > 0 || brush.blurAmount > 0;
+    final blend = blendOverride ??
+        (isErase
+            ? ui.BlendMode.dstOut
+            : (isSmudge
+                ? ui.BlendMode.srcOver
+                : (pixBlendToUi[brush.blend] ?? ui.BlendMode.srcOver)));
     final paint = Paint()
       ..filterQuality = FilterQuality.low
-      ..blendMode = isErase ? ui.BlendMode.dstOut : ui.BlendMode.srcOver;
+      ..blendMode = blend;
 
     var start = 0;
     final total = dabs.length;
@@ -1396,7 +1627,8 @@ class _CanvasPainter extends CustomPainter {
       }
       final img = sprite.syncImage ?? spriteImage(sprite);
       if (img != null) {
-        _drawDabRun(canvas, dabs, start, end, img, isErase, isSmudge, paint);
+        _drawDabRun(
+            canvas, dabs, start, end, img, blend, isErase, isSmudge, paint);
       }
       start = end;
     }
@@ -1408,6 +1640,7 @@ class _CanvasPainter extends CustomPainter {
     int start,
     int end,
     ui.Image img,
+    ui.BlendMode blend,
     bool isErase,
     bool isSmudge,
     Paint paint,
@@ -1482,14 +1715,14 @@ class _CanvasPainter extends CustomPainter {
         final fallbackPaint = Paint()..filterQuality = FilterQuality.medium;
         if (isErase) {
           fallbackPaint
-            ..blendMode = ui.BlendMode.dstOut
+            ..blendMode = blend
             ..color = Colors.white.withValues(alpha: d.opacity);
         } else {
           final col = isSmudge
               ? Color.fromARGB((d.opacity * 60).round().clamp(0, 255), d.r, d.g, d.b)
               : Color.fromARGB((d.opacity * 255).round().clamp(0, 255), d.r, d.g, d.b);
           fallbackPaint
-            ..blendMode = ui.BlendMode.srcOver
+            ..blendMode = blend
             ..colorFilter = ColorFilter.mode(col, ui.BlendMode.srcIn);
         }
         canvas.drawImageRect(img, srcRect, dstRect, fallbackPaint);
@@ -1760,7 +1993,9 @@ class _CanvasPainter extends CustomPainter {
     if (r == null) return;
     final paint = Paint()
       ..color = c.color
-      ..style = c.shapeFill ? PaintingStyle.fill : PaintingStyle.stroke
+      ..style = (c.shapeFill && c.shapeKind != ShapeKind.line)
+          ? PaintingStyle.fill
+          : PaintingStyle.stroke
       ..strokeWidth = c.shapeWidth
       ..isAntiAlias = true;
     switch (c.shapeKind) {
@@ -1787,7 +2022,53 @@ class _CanvasPainter extends CustomPainter {
         }
         path.close();
         canvas.drawPath(path, paint);
+      case ShapeKind.polygon:
+      case ShapeKind.roundedRect:
+      case ShapeKind.arrow:
+      case ShapeKind.speechBubble:
+        canvas.drawPath(
+            shapePathFor(c.shapeKind, r,
+                sides: c.polygonSides, corner: c.shapeCorner),
+            paint);
     }
+  }
+
+  @override
+  bool shouldRepaint(_CanvasPainter old) =>
+      old.tick != tick ||
+      old.strokeTick != strokeTick ||
+      old.checker != checker ||
+      old.tokens != tokens ||
+      old.cursorNotifier != cursorNotifier ||
+      old.imageDecodeTick != imageDecodeTick ||
+      old.c != c;
+}
+
+/// Marching-ants selection overlay. Lives in its own RepaintBoundary with the
+/// ant ticker as its repaint source, so the phase animation no longer repaints
+/// every canvas layer each frame.
+class _SelectionAntsPainter extends CustomPainter {
+  _SelectionAntsPainter({required this.c, required this.repaint})
+      : super(repaint: repaint);
+
+  final EditorController c;
+  final ValueListenable<int> repaint;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final hasSelect =
+        c.selection != null || c.liveSelect != null || c.liveLasso.isNotEmpty;
+    if (!hasSelect) return;
+    canvas.save();
+    canvas.translate(c.pan.dx, c.pan.dy);
+    canvas.rotate(c.rotation * math.pi / 180);
+    canvas.scale(c.zoom);
+    if (c.mirror) canvas.scale(-1, 1);
+    canvas.translate(-c.doc.width / 2, -c.doc.height / 2);
+    canvas.clipRect(Rect.fromLTWH(
+        0, 0, c.doc.width.toDouble(), c.doc.height.toDouble()));
+    _drawSelection(canvas);
+    canvas.restore();
   }
 
   void _drawSelection(Canvas canvas) {
@@ -1819,7 +2100,7 @@ class _CanvasPainter extends CustomPainter {
       canvas.drawPath(path, lineWhite);
     }
     if (c.selection != null && c.selectionBoundary.isNotEmpty) {
-      final phase = (antPhase ~/ 2) % 8;
+      final phase = (repaint.value ~/ 2) % 8;
       for (final p in c.selectionBoundary) {
         final on = ((p.dx + p.dy + phase) ~/ 4) % 2 == 0;
         canvas.drawRect(
@@ -1831,13 +2112,15 @@ class _CanvasPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_CanvasPainter old) =>
-      old.tick != tick ||
-      old.strokeTick != strokeTick ||
-      old.antPhase != antPhase ||
-      old.checker != checker ||
-      old.tokens != tokens ||
-      old.cursorNotifier != cursorNotifier ||
-      old.imageDecodeTick != imageDecodeTick ||
-      old.c != c;
+  bool shouldRepaint(_SelectionAntsPainter old) => true;
 }
+
+/// Off-thread onion-skin composite for one frame.
+Raster _onionJob(
+  (
+    List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>,
+    int,
+    int,
+  ) job,
+) =>
+    compositeLayers(job.$1, width: job.$2, height: job.$3);

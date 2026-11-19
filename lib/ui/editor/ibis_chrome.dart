@@ -1,8 +1,10 @@
 import 'dart:math' as math;
 
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/material.dart';
 
+import '../../platform/export.dart';
 import '../../state/editor_controller.dart';
 import '../dialogs/crop_resize_dialog.dart';
 import '../glass.dart';
@@ -20,6 +22,10 @@ List<ToolSpec> toolSpecs(BuildContext context) => [
   (ToolType.fill, Icons.format_color_fill_rounded, tr(context, 'Fill')),
   (ToolType.picker, CupertinoIcons.eyedropper, tr(context, 'Eyedropper')),
   (ToolType.select, CupertinoIcons.wand_rays, tr(context, 'Selection')),
+  (ToolType.lassoFill, Icons.gesture, tr(context, 'Lasso fill')),
+  (ToolType.lassoEraser, Icons.cleaning_services_outlined,
+      tr(context, 'Lasso eraser')),
+  (ToolType.liquify, CupertinoIcons.drop_fill, tr(context, 'Liquify pen')),
   (ToolType.transform, Icons.transform_rounded, tr(context, 'Transform')),
   (ToolType.move, CupertinoIcons.move, tr(context, 'Move')),
   (ToolType.shape, CupertinoIcons.square_on_circle, tr(context, 'Shapes')),
@@ -1046,11 +1052,35 @@ Future<void> showEditorMoreMenu(
                           Navigator.pop(sheetCtx);
                           onAnimation();
                         }),
-                        _item(sheetCtx, CupertinoIcons.floppy_disk,
-                            tr(sheetCtx, 'Save'), () {
+                        _item(sheetCtx, CupertinoIcons.square_stack_3d_up,
+                            tr(sheetCtx, 'Add layer from canvas'), () {
                           Navigator.pop(sheetCtx);
-                          c.saveNow();
-                          c.toast(tr(sheetCtx, 'Saved'));
+                          c.addLayerFromCanvas();
+                        }),
+                        _item(sheetCtx, CupertinoIcons.photo,
+                            tr(sheetCtx, 'Save layer as PNG'), () async {
+                          final exported = tr(sheetCtx, 'Exported');
+                          final failed = tr(sheetCtx, 'Export failed');
+                          final layer = c.doc.activeLayer;
+                          final name = '${c.doc.name}-${layer.name}.png';
+                          final raster = layer.raster;
+                          Navigator.pop(sheetCtx);
+                          try {
+                            final bytes = await compute(encodePngJob, raster);
+                            final ok = await Exporter.saveBytes(
+                                bytes, name,
+                                mimeType: 'image/png');
+                            c.toast(ok ? exported : failed);
+                          } catch (_) {
+                            c.toast(failed);
+                          }
+                        }),
+                        _item(sheetCtx, CupertinoIcons.floppy_disk,
+                            tr(sheetCtx, 'Save'), () async {
+                          Navigator.pop(sheetCtx);
+                          final ok = await c.saveNow();
+                          if (!context.mounted) return;
+                          c.toast(tr(context, ok ? 'Saved' : 'Save failed'));
                         }),
                         _item(sheetCtx, CupertinoIcons.keyboard,
                             tr(sheetCtx, 'Keyboard Shortcuts'), () {

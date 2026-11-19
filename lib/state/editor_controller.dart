@@ -13,16 +13,18 @@ import '../engine/dabs.dart';
 import '../engine/document.dart';
 import '../engine/fill.dart';
 import '../engine/filters.dart';
+import '../engine/liquify.dart';
 import '../engine/rulers.dart';
 import '../engine/selection.dart';
 import '../engine/transform.dart';
+import '../platform/app_log.dart';
 import 'persistence.dart';
 
-enum ToolType { brush, smudge, eraser, fill, picker, select, transform, move, shape, text, hand }
+enum ToolType { brush, smudge, eraser, fill, picker, select, transform, move, shape, text, hand, lassoFill, lassoEraser, liquify }
 
 enum SelectShape { rect, ellipse, lasso, wand }
 
-enum ShapeKind { line, rect, ellipse, star }
+enum ShapeKind { line, rect, ellipse, star, polygon, roundedRect, arrow, speechBubble }
 
 /// Drawing rulers. Appended values only: the UI indexes by position.
 enum RulerKind {
@@ -131,9 +133,16 @@ class EditorController extends ChangeNotifier {
   int fillGapClose = 0;
   bool fillAntialias = true;
   int fillExpansion = 0;
+  bool fillOutside = false;
+  bool fillErase = false;
+  bool wandContiguous = true;
   ShapeKind shapeKind = ShapeKind.rect;
   bool shapeFill = false;
   double shapeWidth = 6;
+  int polygonSides = 6;
+  double shapeCorner = 24;
+  LiquifyMode liquifyMode = LiquifyMode.push;
+  double liquifyStrength = 0.7;
   RulerKind ruler = RulerKind.none;
   int symmetryAxes = 2;
   MirrorAxis rulerMirrorAxis = MirrorAxis.vertical;
@@ -173,6 +182,9 @@ class EditorController extends ChangeNotifier {
 
   Raster? selection;
   List<Offset> selectionBoundary = [];
+
+  /// Bumped whenever [selection]'s pixels change, so GPU mask caches refresh.
+  int selectionRev = 0;
   Raster? _clipboard;
   Offset _clipboardOffset = Offset.zero;
   bool get hasClipboard => _clipboard != null;
@@ -213,15 +225,36 @@ class EditorController extends ChangeNotifier {
 
   int tick = 0;
   Timer? _saveTimer;
+  Timer? _saveMaxTimer;
   Timer? _timelapseTimer;
   bool _timelapseBusy = false;
+  static const int timelapseMaxBytes = 64 * 1024 * 1024;
+  int _timelapseBytes = 0;
+  bool _timelapseCapWarned = false;
   bool _dirty = false;
+  bool _saveFailToastShown = false;
   bool _disposed = false;
   Future<bool> _saveChain = Future.value(true);
+  int _lastLiveGenMicros = 0;
+
+  /// Bumped only by real undo/redo actions, so a freshly committed stroke is
+  /// never mistaken for an undo and blanked from the canvas overlay.
+  int undoSerial = 0;
+
+  /// Fired after a successful disk save (cloud sync hooks in here).
+  void Function()? onSaved;
+
+  bool get hasUnsavedChanges => _dirty;
   bool _strokeActive = false;
   bool _moveChanged = false;
   Uint8List? _moveOriginalBytes;
   String? _moveLayerId;
+  Offset? _liquifyLast;
+  Offset _liquifyPending = Offset.zero;
+  Uint8List? _liquifyOriginalBytes;
+  String? _liquifyLayerId;
+  bool _liquifyChanged = false;
+  int _lastLiquifyMicros = 0;
   final List<StrokePoint> _pts = [];
   final List<StrokePoint> _raw = [];
   late Stabilizer _stab;
@@ -425,6 +458,7 @@ class EditorController extends ChangeNotifier {
         } else {
           _dabStream = null;
           _streamSyncedCount = 0;
+          _lastLiveGenMicros = 0;
           liveDabs = _genDabs();
         }
         strokeNotifier.value++;
@@ -439,6 +473,20 @@ class EditorController extends ChangeNotifier {
         _moveLast = canvas;
         _moveChanged = false;
         _strokeActive = true;
+      case ToolType.liquify:
+        final layer = doc.activeLayer;
+        if (layer.locked) {
+          toast('Layer is locked');
+          return;
+        }
+        undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+        _liquifyOriginalBytes = Uint8List.fromList(layer.raster.bytes);
+        _liquifyLayerId = layer.id;
+        _liquifyLast = canvas;
+        _liquifyPending = Offset.zero;
+        _liquifyChanged = false;
+        _lastLiquifyMicros = 0;
+        _strokeActive = true;
       case ToolType.select:
         _strokeActive = true;
         if (selectShape == SelectShape.lasso) {
@@ -446,6 +494,15 @@ class EditorController extends ChangeNotifier {
         } else {
           liveSelect = Rect.fromPoints(canvas, canvas);
         }
+        notify();
+      case ToolType.lassoFill:
+      case ToolType.lassoEraser:
+        if (doc.activeLayer.locked) {
+          toast('Layer is locked');
+          return;
+        }
+        _strokeActive = true;
+        liveLasso = [canvas];
         notify();
       case ToolType.shape:
         _strokeActive = true;
@@ -508,7 +565,14 @@ class EditorController extends ChangeNotifier {
             }
           }
         } else {
-          liveDabs = _genDabs();
+          // Rulers used to regenerate the whole stroke on every pointer move
+          // (O(n²)); 30 regenerations per second is visually identical and far
+          // cheaper on long strokes.
+          final now = DateTime.now().microsecondsSinceEpoch;
+          if (now - _lastLiveGenMicros >= 33000) {
+            _lastLiveGenMicros = now;
+            liveDabs = _genDabs();
+          }
         }
         strokeNotifier.value++;
         // NOTE: We only notify strokeNotifier during active moves to prevent
@@ -524,12 +588,40 @@ class EditorController extends ChangeNotifier {
             strokeNotifier.value++;
           }
         }
+      case ToolType.liquify:
+        final last = _liquifyLast;
+        if (last == null) break;
+        _liquifyPending += canvas - last;
+        _liquifyLast = canvas;
+        final now = DateTime.now().microsecondsSinceEpoch;
+        if (now - _lastLiquifyMicros < 33000) break;
+        if (_liquifyPending.distance < 0.5) break;
+        _lastLiquifyMicros = now;
+        final delta = _liquifyPending;
+        _liquifyPending = Offset.zero;
+        final layer = doc.activeLayer;
+        applyLiquifyDab(
+          layer.raster,
+          center: canvas,
+          delta: delta,
+          radius: brushSize / 2,
+          strength: liquifyStrength,
+          mode: liquifyMode,
+        );
+        layer.raster.touch();
+        layer.bump();
+        _liquifyChanged = true;
+        strokeNotifier.value++;
       case ToolType.select:
         if (selectShape == SelectShape.lasso) {
           liveLasso.add(canvas);
         } else {
           liveSelect = Rect.fromPoints(_downAt!, canvas);
         }
+        notify();
+      case ToolType.lassoFill:
+      case ToolType.lassoEraser:
+        liveLasso.add(canvas);
         notify();
       case ToolType.shape:
         liveShape = Rect.fromPoints(_downAt!, canvas);
@@ -555,11 +647,15 @@ class EditorController extends ChangeNotifier {
         final activeBrush = liveBrush;
         ropeCursor = null;
         ropeAnchor = null;
-        if (_quickShapedPts == null &&
-            stabilizerMode == StabilizerMode.rope &&
-            stabilizer > 0 &&
-            _raw.isNotEmpty) {
-          final tail = _rope.finish(_raw.last);
+        if (_quickShapedPts == null && _raw.isNotEmpty) {
+          final List<StrokePoint> tail;
+          if (stabilizerMode == StabilizerMode.realtime) {
+            tail = _stab.finish(_raw.last);
+          } else if (stabilizerMode == StabilizerMode.rope && stabilizer > 0) {
+            tail = _rope.finish(_raw.last);
+          } else {
+            tail = const [];
+          }
           if (tail.isNotEmpty) {
             _pts.addAll(tail);
           }
@@ -601,8 +697,23 @@ class EditorController extends ChangeNotifier {
         _moveChanged = false;
         _moveOriginalBytes = null;
         _moveLayerId = null;
+      case ToolType.liquify:
+        _liquifyLast = null;
+        _liquifyPending = Offset.zero;
+        _liquifyOriginalBytes = null;
+        _liquifyLayerId = null;
+        if (_liquifyChanged) {
+          _liquifyChanged = false;
+          _afterCommit();
+        } else {
+          undo.discardLast();
+          notify();
+        }
       case ToolType.select:
-        _commitSelect(canvas);
+        await _commitSelect(canvas);
+      case ToolType.lassoFill:
+      case ToolType.lassoEraser:
+        _commitLassoPaint(erase: tool == ToolType.lassoEraser);
       case ToolType.shape:
         final r = liveShape;
         if (r != null && (r.width > 1 || r.height > 1)) {
@@ -643,11 +754,15 @@ class EditorController extends ChangeNotifier {
   }
 
   void cancelStroke() {
-    if (tool == ToolType.move && _strokeActive) {
-      if (_moveChanged && _moveOriginalBytes != null && _moveLayerId != null) {
+    if ((tool == ToolType.move || tool == ToolType.liquify) && _strokeActive) {
+      final orig = tool == ToolType.liquify
+          ? _liquifyOriginalBytes
+          : _moveOriginalBytes;
+      final id = tool == ToolType.liquify ? _liquifyLayerId : _moveLayerId;
+      if (orig != null && id != null) {
         for (final l in doc.layers) {
-          if (l.id == _moveLayerId) {
-            l.raster.bytes.setAll(0, _moveOriginalBytes!);
+          if (l.id == id) {
+            l.raster.bytes.setAll(0, orig);
             l.bump();
             break;
           }
@@ -658,6 +773,11 @@ class EditorController extends ChangeNotifier {
     _moveChanged = false;
     _moveOriginalBytes = null;
     _moveLayerId = null;
+    _liquifyLast = null;
+    _liquifyPending = Offset.zero;
+    _liquifyOriginalBytes = null;
+    _liquifyLayerId = null;
+    _liquifyChanged = false;
     _strokeActive = false;
     _pts.clear();
     _raw.clear();
@@ -937,88 +1057,174 @@ class EditorController extends ChangeNotifier {
     layer.bump();
   }
 
+  bool _filling = false;
+
+  /// True while a fill is being computed; the canvas should ignore drawing
+  /// input because the result is applied over an older pixel snapshot.
+  bool get busyFilling => _filling;
+
   Future<void> fillAt(Offset at) => _doFill(at);
 
   Future<void> _doFill(Offset at) async {
+    if (_filling) return;
     final layer = doc.activeLayer;
     if (layer.locked) {
       toast('Layer is locked');
       return;
     }
-    final x = at.dx.floor().clamp(0, doc.width - 1);
-    final y = at.dy.floor().clamp(0, doc.height - 1);
-    final allLayers = fillReference == FillReference.allLayers;
-    final job = FillJob(
-        allLayers ? Uint8List(0) : Uint8List.fromList(layer.raster.bytes),
-        doc.width,
-        doc.height,
-        x,
-        y,
-        color.toARGB32(),
-        fillTolerance,
-        fillContiguous,
-        reference: allLayers ? composite().bytes : null,
-        gapClose: fillGapClose,
-        antialias: fillAntialias,
-        expansion: fillExpansion.clamp(-10, 10));
-    final mask = await compute(fillMask, job);
-    if (mask.isEmpty || _disposed || layer != doc.activeLayer || layer.locked) {
-      return;
-    }
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
-    final sel = selection;
-    final argb = color.toARGB32();
-    final fr = (argb >> 16) & 255, fg = (argb >> 8) & 255, fb = argb & 255;
-    final fa = (argb >> 24) & 255;
-    final cov = mask.coverage;
-    final raster = layer.raster;
-    for (var p = 0; p < cov.length; p++) {
-      var a = cov[p];
-      if (a == 0) continue;
-      if (sel != null) a = a * sel.bytes[p * 4 + 3] ~/ 255;
-      if (a == 0) continue;
-      final px = p % doc.width;
-      final py = p ~/ doc.width;
-      final idx = (py * doc.width + px) * 4;
-      final da = raster.bytes[idx + 3];
-      if (layer.alphaLock && da == 0) continue;
-      final alpha = a * fa ~/ 255;
-      if (alpha == 0) continue;
-      if (layer.alphaLock) {
-        // Strictly preserve destination alpha: do NOT increase alpha on semi-transparent pixels!
-        final sa = alpha;
-        if (sa == 255) {
-          raster.bytes[idx] = fr;
-          raster.bytes[idx + 1] = fg;
-          raster.bytes[idx + 2] = fb;
-        } else {
-          final invSa = 255 - sa;
-          final t0 = fr * sa + raster.bytes[idx] * invSa + 128;
-          final t1 = fg * sa + raster.bytes[idx + 1] * invSa + 128;
-          final t2 = fb * sa + raster.bytes[idx + 2] * invSa + 128;
-          raster.bytes[idx] = (t0 + (t0 >> 8)) >> 8;
-          raster.bytes[idx + 1] = (t1 + (t1 >> 8)) >> 8;
-          raster.bytes[idx + 2] = (t2 + (t2 >> 8)) >> 8;
-        }
-        // Destination alpha raster.bytes[idx + 3] is strictly preserved!
-      } else {
-        raster.blendPixel(px, py, fr, fg, fb, alpha);
+    if (transforming) cancelTransform();
+    _filling = true;
+    try {
+      final x = at.dx.floor().clamp(0, doc.width - 1);
+      final y = at.dy.floor().clamp(0, doc.height - 1);
+      final allLayers = fillReference == FillReference.allLayers;
+      Uint8List? reference;
+      if (allLayers) {
+        // "All layers" decides the region from the composite; building it on
+        // the UI thread froze 4K canvases, so compose off-thread first.
+        final comp = await compute(
+            _compositeRefJob, (_layerTuples(), doc.width, doc.height));
+        if (_disposed || layer != doc.activeLayer || layer.locked) return;
+        reference = comp.bytes;
       }
+      final startVersion = layer.version;
+      final job = FillJob(
+          allLayers ? Uint8List(0) : Uint8List.fromList(layer.raster.bytes),
+          doc.width,
+          doc.height,
+          x,
+          y,
+          color.toARGB32(),
+          fillTolerance,
+          fillContiguous,
+          reference: reference,
+          gapClose: fillGapClose,
+          antialias: fillAntialias,
+          expansion: fillExpansion.clamp(-10, 10),
+          outside: fillOutside);
+      final Uint8List mask;
+      try {
+        final out = await compute(fillMask, job);
+        mask = out.isEmpty ? Uint8List(0) : out.coverage;
+      } catch (err, st) {
+        AppLog.log('Fill failed', err, st);
+        toast('Fill failed');
+        return;
+      }
+      if (mask.isEmpty ||
+          _disposed ||
+          layer != doc.activeLayer ||
+          layer.locked) {
+        return;
+      }
+      if (layer.version != startVersion) {
+        // The layer changed while the fill was computing; its snapshot is stale.
+        toast('Layer changed, try again');
+        return;
+      }
+      undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+      final sel = selection;
+      final raster = layer.raster;
+      if (fillErase) {
+        // Bucket eraser: reduce destination alpha by the fill coverage.
+        for (var p = 0; p < mask.length; p++) {
+          var a = mask[p];
+          if (a == 0) continue;
+          final b = p * 4;
+          if (sel != null) a = a * sel.bytes[b + 3] ~/ 255;
+          if (a == 0) continue;
+          final da = raster.bytes[b + 3];
+          if (da == 0) continue;
+          raster.bytes[b + 3] = (da * (255 - a) + 127) ~/ 255;
+          if (a == 255) {
+            raster.bytes[b] = 0;
+            raster.bytes[b + 1] = 0;
+            raster.bytes[b + 2] = 0;
+          }
+        }
+        layer.bump();
+        _afterCommit();
+        return;
+      }
+      final argb = color.toARGB32();
+      final fr = (argb >> 16) & 255, fg = (argb >> 8) & 255, fb = argb & 255;
+      final fa = (argb >> 24) & 255;
+      final cov = mask;
+      for (var p = 0; p < cov.length; p++) {
+        var a = cov[p];
+        if (a == 0) continue;
+        if (sel != null) a = a * sel.bytes[p * 4 + 3] ~/ 255;
+        if (a == 0) continue;
+        final px = p % doc.width;
+        final py = p ~/ doc.width;
+        final idx = (py * doc.width + px) * 4;
+        final da = raster.bytes[idx + 3];
+        if (layer.alphaLock && da == 0) continue;
+        final alpha = a * fa ~/ 255;
+        if (alpha == 0) continue;
+        if (layer.alphaLock) {
+          // Strictly preserve destination alpha: do NOT increase alpha on semi-transparent pixels!
+          final sa = alpha;
+          if (sa == 255) {
+            raster.bytes[idx] = fr;
+            raster.bytes[idx + 1] = fg;
+            raster.bytes[idx + 2] = fb;
+          } else {
+            final invSa = 255 - sa;
+            final t0 = fr * sa + raster.bytes[idx] * invSa + 128;
+            final t1 = fg * sa + raster.bytes[idx + 1] * invSa + 128;
+            final t2 = fb * sa + raster.bytes[idx + 2] * invSa + 128;
+            raster.bytes[idx] = (t0 + (t0 >> 8)) >> 8;
+            raster.bytes[idx + 1] = (t1 + (t1 >> 8)) >> 8;
+            raster.bytes[idx + 2] = (t2 + (t2 >> 8)) >> 8;
+          }
+          // Destination alpha raster.bytes[idx + 3] is strictly preserved!
+        } else {
+          raster.blendPixel(px, py, fr, fg, fb, alpha);
+        }
+      }
+      layer.bump();
+      _afterCommit();
+    } finally {
+      _filling = false;
     }
-    layer.bump();
-    _afterCommit();
   }
 
   /// Colour of the visible composite at [at], or null when that pixel is
-  /// fully transparent. With [fromActiveLayer] it samples only the active layer.
-  Color? pickColorAt(Offset at, {bool fromActiveLayer = false}) {
-    final src = fromActiveLayer ? doc.activeLayer.raster : composite();
+  /// fully transparent.
+  /// Walks the layer stack for the single pixel instead of compositing the
+  /// whole document (a full composite per sample point churned ~16MB per pick).
+  Color? pickColorAt(Offset at) {
     final x = at.dx.floor().clamp(0, doc.width - 1);
     final y = at.dy.floor().clamp(0, doc.height - 1);
-    final i = src.idx(x, y);
-    final a = src.bytes[i + 3];
-    if (a == 0) return null;
-    return Color.fromARGB(a, src.bytes[i], src.bytes[i + 1], src.bytes[i + 2]);
+    final sample = Raster(1, 1);
+    final layers = doc.layers;
+    for (var li = 0; li < layers.length; li++) {
+      final l = layers[li];
+      if (!l.visible) continue;
+      final si = l.raster.idx(x, y);
+      var a = l.raster.bytes[si + 3];
+      if (a == 0) continue;
+      if (l.clipped && li > 0) {
+        var baseIdx = li - 1;
+        while (baseIdx > 0 && layers[baseIdx].clipped) {
+          baseIdx--;
+        }
+        final below = layers[baseIdx];
+        if (!below.visible) continue;
+        final ma = below.raster.bytes[below.raster.idx(x, y) + 3];
+        if (ma == 0) continue;
+        final ta = a * ma + 128;
+        a = (ta + (ta >> 8)) >> 8;
+        if (a == 0) continue;
+      }
+      sample.blendPixelMode(0, 0, l.raster.bytes[si], l.raster.bytes[si + 1],
+          l.raster.bytes[si + 2], a, l.blend,
+          opacity: l.opacity);
+    }
+    final b = sample.bytes;
+    if (b[3] == 0) return null;
+    return Color.fromARGB(b[3], b[0], b[1], b[2]);
   }
 
   void _doPick(Offset at) {
@@ -1030,12 +1236,13 @@ class EditorController extends ChangeNotifier {
     setColor(c);
   }
 
-  /// Starts a long-press eyedropper. The tool becomes picker until
-  /// [endQuickPick]. Samples the colour under [at] right away.
+  /// Starts a long-press eyedropper. When a stroke is still in progress the
+  /// tool and stroke are kept alive: releasing applies the colour, while
+  /// moving keeps drawing instead of destroying the stroke.
   void startQuickPick(Offset at) {
-    if (transforming || _strokeActive) return;
+    if (transforming) return;
     _quickPickPrevTool ??= tool;
-    tool = ToolType.picker;
+    if (!_strokeActive) tool = ToolType.picker;
     updateQuickPick(at);
   }
 
@@ -1062,7 +1269,18 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
-  void _commitSelect(Offset at) {
+  /// Aborts the eyedropper without applying the sampled colour (used when the
+  /// finger keeps moving and the stroke resumes).
+  void cancelQuickPick() {
+    final prev = _quickPickPrevTool;
+    if (prev == null) return;
+    _quickPickPrevTool = null;
+    quickPickColor = null;
+    tool = prev;
+    notify();
+  }
+
+  Future<void> _commitSelect(Offset at) async {
     Raster? m;
     switch (selectShape) {
       case SelectShape.rect:
@@ -1078,8 +1296,20 @@ class EditorController extends ChangeNotifier {
           m = polygonMask(doc.width, doc.height, liveLasso);
         }
       case SelectShape.wand:
-        m = wandMask(composite(), at.dx.floor().clamp(0, doc.width - 1),
-            at.dy.floor().clamp(0, doc.height - 1), wandTolerance);
+        final cx = at.dx.floor().clamp(0, doc.width - 1);
+        final cy = at.dy.floor().clamp(0, doc.height - 1);
+        // Compositing and flooding a full-size canvas is heavy on tablets;
+        // run it off the UI thread.
+        m = await compute(_wandSelectJob, (
+          layers: _layerTuples(),
+          w: doc.width,
+          h: doc.height,
+          x: cx,
+          y: cy,
+          tol: wandTolerance,
+          contiguous: wandContiguous,
+        ));
+        if (_disposed) return;
     }
     liveSelect = null;
     liveLasso = [];
@@ -1091,15 +1321,92 @@ class EditorController extends ChangeNotifier {
       selection = null;
       selectionBoundary = [];
     }
+    selectionRev++;
     notify();
   }
 
   static bool _isDragArea(Rect r) => r.width >= 2 && r.height >= 2;
 
+  /// ibis-style Lasso Fill / Lasso Eraser: the lasso path is filled (or
+  /// erased) immediately on release, without leaving a selection behind.
+  void _commitLassoPaint({required bool erase}) {
+    final pts = List<Offset>.of(liveLasso);
+    liveLasso = [];
+    if (pts.length < 3) {
+      notify();
+      return;
+    }
+    final layer = doc.activeLayer;
+    if (layer.locked) {
+      toast('Layer is locked');
+      notify();
+      return;
+    }
+    if (transforming) cancelTransform();
+    final mask = polygonMask(doc.width, doc.height, pts);
+    if (maskIsEmpty(mask)) {
+      notify();
+      return;
+    }
+    final b = maskBounds(mask);
+    undo.push(UndoStack.captureRegion(doc, layer.id, b.left.floor(),
+        b.top.floor(), b.right.ceil() - 1, b.bottom.ceil() - 1));
+    final sel = selection;
+    final cov = mask.bytes;
+    final raster = layer.raster;
+    final argb = color.toARGB32();
+    final fr = (argb >> 16) & 255, fg = (argb >> 8) & 255, fb = argb & 255;
+    final fa = (argb >> 24) & 255;
+    for (var i = 0; i < cov.length; i += 4) {
+      var a = cov[i + 3];
+      if (a == 0) continue;
+      if (sel != null) a = a * sel.bytes[i + 3] ~/ 255;
+      if (a == 0) continue;
+      if (erase) {
+        final da = raster.bytes[i + 3];
+        if (da == 0) continue;
+        raster.bytes[i + 3] = (da * (255 - a) + 127) ~/ 255;
+        if (a == 255) {
+          raster.bytes[i] = 0;
+          raster.bytes[i + 1] = 0;
+          raster.bytes[i + 2] = 0;
+        }
+      } else {
+        if (layer.alphaLock && raster.bytes[i + 3] == 0) continue;
+        final alpha = a * fa ~/ 255;
+        if (alpha == 0) continue;
+        if (layer.alphaLock) {
+          final invSa = 255 - alpha;
+          final t0 = fr * alpha + raster.bytes[i] * invSa + 128;
+          final t1 = fg * alpha + raster.bytes[i + 1] * invSa + 128;
+          final t2 = fb * alpha + raster.bytes[i + 2] * invSa + 128;
+          raster.bytes[i] = (t0 + (t0 >> 8)) >> 8;
+          raster.bytes[i + 1] = (t1 + (t1 >> 8)) >> 8;
+          raster.bytes[i + 2] = (t2 + (t2 >> 8)) >> 8;
+        } else {
+          final p = i ~/ 4;
+          raster.blendPixel(p % doc.width, p ~/ doc.width, fr, fg, fb, alpha);
+        }
+      }
+    }
+    layer.bump();
+    _afterCommit();
+  }
+
+  /// Grows ([px] > 0) or shrinks ([px] < 0) the active selection edge.
+  void expandSelection(int px) {
+    if (selection == null || px == 0) return;
+    expandMask(selection!, px);
+    selectionBoundary = maskBoundary(selection!);
+    selectionRev++;
+    notify();
+  }
+
   void selectAll() {
     selection = rectMask(doc.width, doc.height,
         Rect.fromLTWH(0, 0, doc.width.toDouble(), doc.height.toDouble()));
     selectionBoundary = maskBoundary(selection!);
+    selectionRev++;
     notify();
   }
 
@@ -1109,6 +1416,7 @@ class EditorController extends ChangeNotifier {
   void clearSelection() {
     selection = null;
     selectionBoundary = [];
+    selectionRev++;
     notify();
   }
 
@@ -1120,6 +1428,7 @@ class EditorController extends ChangeNotifier {
     }
     invertMask(selection!);
     selectionBoundary = maskBoundary(selection!);
+    selectionRev++;
     notify();
   }
 
@@ -1127,6 +1436,7 @@ class EditorController extends ChangeNotifier {
     if (selection == null) return;
     featherMask(selection!, r);
     selectionBoundary = maskBoundary(selection!);
+    selectionRev++;
     notify();
   }
 
@@ -1134,6 +1444,7 @@ class EditorController extends ChangeNotifier {
   void deleteSelected() {
     final layer = doc.activeLayer;
     if (selection == null || layer.locked) return;
+    if (transforming) cancelTransform();
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     clearMasked(layer.raster, selection!);
     layer.bump();
@@ -1163,6 +1474,7 @@ class EditorController extends ChangeNotifier {
       toast('Layer is locked');
       return false;
     }
+    if (transforming) cancelTransform();
     if (!copySelection()) return false;
     undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
     if (selection != null) {
@@ -1179,12 +1491,18 @@ class EditorController extends ChangeNotifier {
   bool pasteClipboard({bool enterTransform = false}) {
     final clip = _clipboard;
     if (clip == null) return false;
-    undo.push(UndoStack.capture(doc));
+    return _pasteRaster(clip, _clipboardOffset,
+        enterTransform: enterTransform);
+  }
+
+  bool _pasteRaster(Raster clip, Offset offset,
+      {required bool enterTransform}) {
+    _structureUndo();
     final canvasRaster = Raster(doc.width, doc.height);
     canvasRaster.composite(
       clip,
-      dx: _clipboardOffset.dx.round(),
-      dy: _clipboardOffset.dy.round(),
+      dx: offset.dx.round(),
+      dy: offset.dy.round(),
     );
     final f = doc.frame;
     f.layers.insert(
@@ -1199,6 +1517,7 @@ class EditorController extends ChangeNotifier {
     if (enterTransform) {
       selection = null;
       selectionBoundary = [];
+      selectionRev++;
       _afterCommit();
       beginTransform();
     } else {
@@ -1208,9 +1527,21 @@ class EditorController extends ChangeNotifier {
   }
 
   /// Duplicates the current selection (or active layer) onto a new layer.
+  /// Unlike cut/copy this never touches the user's clipboard.
   bool duplicateSelection({bool enterTransform = false}) {
-    if (!copySelection()) return false;
-    return pasteClipboard(enterTransform: enterTransform);
+    final layer = doc.activeLayer;
+    final Raster clip;
+    final Offset offset;
+    if (selection != null) {
+      final b = maskBounds(selection!);
+      if (b.isEmpty) return false;
+      clip = extractMaskedBounds(layer.raster, selection!, b);
+      offset = b.topLeft;
+    } else {
+      clip = layer.raster.clone();
+      offset = Offset.zero;
+    }
+    return _pasteRaster(clip, offset, enterTransform: enterTransform);
   }
 
   // ---------- transform ----------
@@ -1429,13 +1760,17 @@ class EditorController extends ChangeNotifier {
     if (layerIndex < 0 || layerIndex >= doc.layers.length) return;
     final layer = doc.layers[layerIndex];
     if (layer.locked) return;
+    final startVersion = layer.version;
     final imgW = doc.width;
     final imgH = doc.height;
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
     final paint = Paint()
       ..color = color
-      ..style = shapeFill ? PaintingStyle.fill : PaintingStyle.stroke
+      // A line has no interior: fill style would rasterize nothing.
+      ..style = (shapeFill && shapeKind != ShapeKind.line)
+          ? PaintingStyle.fill
+          : PaintingStyle.stroke
       ..strokeWidth = shapeWidth
       ..isAntiAlias = true;
     switch (shapeKind) {
@@ -1462,6 +1797,13 @@ class EditorController extends ChangeNotifier {
         }
         path.close();
         canvas.drawPath(path, paint);
+      case ShapeKind.polygon:
+      case ShapeKind.roundedRect:
+      case ShapeKind.arrow:
+      case ShapeKind.speechBubble:
+        canvas.drawPath(
+            shapePathFor(shapeKind, r, sides: polygonSides, corner: shapeCorner),
+            paint);
     }
     final image = await recorder.endRecording().toImage(imgW, imgH);
     final data =
@@ -1472,6 +1814,7 @@ class EditorController extends ChangeNotifier {
         layerIndex >= doc.layers.length ||
         doc.layers[layerIndex] != layer ||
         layer.locked ||
+        layer.version != startVersion ||
         imgW != doc.width ||
         imgH != doc.height) {
       return;
@@ -1499,6 +1842,7 @@ class EditorController extends ChangeNotifier {
     if (layerIndex < 0 || layerIndex >= doc.layers.length) return;
     final layer = doc.layers[layerIndex];
     if (layer.locked) return;
+    final startVersion = layer.version;
     final imgW = doc.width;
     final imgH = doc.height;
     final tp = TextPainter(
@@ -1554,6 +1898,7 @@ class EditorController extends ChangeNotifier {
         layerIndex >= doc.layers.length ||
         doc.layers[layerIndex] != layer ||
         layer.locked ||
+        layer.version != startVersion ||
         imgW != doc.width ||
         imgH != doc.height) {
       return;
@@ -1568,46 +1913,74 @@ class EditorController extends ChangeNotifier {
   }
 
   // ---------- filters ----------
+  bool _filtering = false;
+
+  /// True while a filter is running off-thread; the UI disables Apply.
+  bool get filtering => _filtering;
+
   Future<void> applyFilter(String name, Map<String, double> params) async {
+    if (_filtering) return;
     final layer = doc.activeLayer;
     if (layer.locked) {
       toast('Layer is locked');
       return;
     }
-    final job = FilterJob(Uint8List.fromList(layer.raster.bytes), doc.width,
-        doc.height, name, params);
-    final out = await compute(runFilter, job);
-    if (_disposed || layer != doc.activeLayer || layer.locked) return;
-    undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
-    if (selection != null) {
-      final selBytes = selection!.bytes;
-      for (var i = 0; i < out.length; i += 4) {
-        final da = layer.raster.bytes[i + 3];
-        if (layer.alphaLock && da == 0) continue;
-        final m = selBytes[i + 3] / 255.0;
-        if (m == 0) continue;
-        final channels = layer.alphaLock ? 3 : 4;
-        for (var c = 0; c < channels; c++) {
-          layer.raster.bytes[i + c] = (out[i + c] * m +
-                  layer.raster.bytes[i + c] * (1.0 - m))
-              .round();
-        }
+    if (transforming) cancelTransform();
+    if (rasterOpaqueBounds(layer.raster) == null) {
+      toast('Active layer is empty');
+      return;
+    }
+    _filtering = true;
+    notify();
+    try {
+      final startVersion = layer.version;
+      final job = FilterJob(Uint8List.fromList(layer.raster.bytes), doc.width,
+          doc.height, name, params);
+      final out = await compute(runFilter, job);
+      if (_disposed || layer != doc.activeLayer || layer.locked) return;
+      if (layer.version != startVersion) {
+        // Pixels changed while the filter ran; writing the stale result would
+        // silently overwrite them.
+        toast('Layer changed, try again');
+        return;
       }
-    } else {
-      if (layer.alphaLock) {
+      undo.push(UndoStack.capture(doc, changedLayers: [layer.id]));
+      if (selection != null) {
+        final selBytes = selection!.bytes;
         for (var i = 0; i < out.length; i += 4) {
           final da = layer.raster.bytes[i + 3];
-          if (da == 0) continue;
-          layer.raster.bytes[i] = out[i];
-          layer.raster.bytes[i + 1] = out[i + 1];
-          layer.raster.bytes[i + 2] = out[i + 2];
+          if (layer.alphaLock && da == 0) continue;
+          final m = selBytes[i + 3] / 255.0;
+          if (m == 0) continue;
+          final channels = layer.alphaLock ? 3 : 4;
+          for (var c = 0; c < channels; c++) {
+            layer.raster.bytes[i + c] = (out[i + c] * m +
+                    layer.raster.bytes[i + c] * (1.0 - m))
+                .round();
+          }
         }
       } else {
-        layer.raster.bytes.setAll(0, out);
+        if (layer.alphaLock) {
+          for (var i = 0; i < out.length; i += 4) {
+            final da = layer.raster.bytes[i + 3];
+            if (da == 0) continue;
+            layer.raster.bytes[i] = out[i];
+            layer.raster.bytes[i + 1] = out[i + 1];
+            layer.raster.bytes[i + 2] = out[i + 2];
+          }
+        } else {
+          layer.raster.bytes.setAll(0, out);
+        }
       }
+      layer.bump();
+      _afterCommit();
+    } catch (err, st) {
+      AppLog.log('Filter failed: $name', err, st);
+      toast('Filter failed');
+    } finally {
+      _filtering = false;
+      if (!_disposed) notify();
     }
-    layer.bump();
-    _afterCommit();
   }
 
   // ---------- layers ----------
@@ -1619,11 +1992,36 @@ class EditorController extends ChangeNotifier {
     if (transforming) cancelTransform();
     _structureUndo();
     final f = doc.frame;
+    final estimated = doc.width * doc.height * 4 * (f.layers.length + 1);
+    if (estimated > 600 * 1024 * 1024) {
+      toast('Large canvas: layer memory is getting high.');
+    }
     final l = PaintLayer(
         id: 'l${DateTime.now().microsecondsSinceEpoch}',
         name: 'Layer ${f.layers.length + 1}',
         raster: Raster(doc.width, doc.height));
     f.layers.insert(f.activeIndex + 1, l);
+    f.activeIndex++;
+    _afterCommit();
+  }
+
+  /// ibis "Add Layer from Canvas": freezes the current visible composite into
+  /// a new layer above the active one.
+  void addLayerFromCanvas() {
+    if (playing) stopPlayback();
+    if (_strokeActive) cancelStroke();
+    if (transforming) cancelTransform();
+    _structureUndo();
+    final img = composite();
+    final f = doc.frame;
+    f.layers.insert(
+      f.activeIndex + 1,
+      PaintLayer(
+        id: 'fromcanvas${DateTime.now().microsecondsSinceEpoch}',
+        name: 'From canvas',
+        raster: img,
+      ),
+    );
     f.activeIndex++;
     _afterCommit();
   }
@@ -1690,7 +2088,7 @@ class EditorController extends ChangeNotifier {
     if (playing) stopPlayback();
     if (_strokeActive) cancelStroke();
     if (transforming) cancelTransform();
-    undo.push(UndoStack.capture(doc));
+    _structureUndo();
     final comp = composite();
     final f = doc.frame;
     f.layers
@@ -1709,10 +2107,21 @@ class EditorController extends ChangeNotifier {
     if (transforming) cancelTransform();
     final f = doc.frame;
     if (from == to) return;
+    if (from < 0 || from >= f.layers.length) return;
+    final target = to.clamp(0, f.layers.length - 1);
+    if (target == from) return;
     _structureUndo();
+    final active = f.activeIndex;
     final l = f.layers.removeAt(from);
-    f.layers.insert(to, l);
-    f.activeIndex = to;
+    f.layers.insert(target, l);
+    // Keep the active layer attached to its pixels while the stack shifts.
+    if (active == from) {
+      f.activeIndex = target;
+    } else if (from < active && target >= active) {
+      f.activeIndex = active - 1;
+    } else if (from > active && target <= active) {
+      f.activeIndex = active + 1;
+    }
     _afterCommit();
   }
 
@@ -1836,6 +2245,7 @@ class EditorController extends ChangeNotifier {
     }
     selection = null;
     selectionBoundary = [];
+    selectionRev++;
     fitView();
     _afterCommit();
   }
@@ -1938,18 +2348,21 @@ class EditorController extends ChangeNotifier {
       }
     }
     final layers = doc.layers;
+    Raster? baseRaster;
     for (var i = 0; i < layers.length; i++) {
       final l = layers[i];
-      if (!l.visible) continue;
       if (l.clipped && i > 0) {
-        final below = layers[i - 1];
-        final tmp = below.raster.clone();
-        tmp.composite(l.raster, opacity: l.opacity, mode: l.blend);
-        for (var p = 3; p < tmp.bytes.length; p += 4) {
-          tmp.bytes[p] = (tmp.bytes[p] * below.raster.bytes[p] / 255).round();
-        }
-        out.composite(tmp);
+        // Clip to the chain's base layer alpha, matching the canvas painting
+        // model (a hidden base hides its clipped children).
+        if (!l.visible || baseRaster == null) continue;
+        out.composite(l.raster,
+            opacity: l.opacity, mode: l.blend, mask: baseRaster);
       } else {
+        if (!l.visible) {
+          if (!l.clipped) baseRaster = null;
+          continue;
+        }
+        baseRaster = l.raster;
         out.composite(l.raster, opacity: l.opacity, mode: l.blend);
       }
     }
@@ -1963,11 +2376,17 @@ class EditorController extends ChangeNotifier {
     notify();
   }
 
-  /// Flags unsaved changes and (re)starts the autosave debounce.
+  /// Flags unsaved changes and (re)starts the autosave debounce. The separate
+  /// max-wait timer guarantees a save even while strokes keep resetting the
+  /// debounce, which used to lose whole sessions.
   void _markDirty() {
     _dirty = true;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(seconds: 2), saveNow);
+    _saveMaxTimer ??= Timer(const Duration(seconds: 8), () {
+      _saveMaxTimer = null;
+      saveNow();
+    });
   }
 
   List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>
@@ -1985,7 +2404,9 @@ class EditorController extends ChangeNotifier {
   void _captureTimelapse() {
     if (!timelapseEnabled) return;
     _timelapseTimer?.cancel();
-    _timelapseTimer = Timer(const Duration(milliseconds: 120), _runTimelapse);
+    // Commits arrive in bursts; a longer debounce collapses them into one
+    // capture instead of copying every layer almost every frame.
+    _timelapseTimer = Timer(const Duration(milliseconds: 350), _runTimelapse);
   }
 
   Future<void> _runTimelapse() async {
@@ -1994,23 +2415,27 @@ class EditorController extends ChangeNotifier {
     try {
       const w = 480;
       final h = (doc.height * w / doc.width).round().clamp(1, 4096);
-      final layers = [
-        for (final l in doc.frame.layers)
-          (
-            raster: l.visible ? l.raster.clone() : l.raster,
-            opacity: l.opacity,
-            mode: l.blend,
-            visible: l.visible,
-            clipped: l.clipped,
-          ),
-      ];
+      // Rasters are snapshotted by the isolate message itself; cloning here
+      // duplicated every visible layer on the UI thread (the 120ms stutter).
+      final layers = _layerTuples();
       final frame = await compute(
         _timelapseJob,
         (layers, w, h),
       );
       if (_disposed) return;
       timelapseFrames.add(frame);
-      if (timelapseFrames.length > 900) timelapseFrames.removeAt(0);
+      _timelapseBytes += frame.byteLength;
+      while (timelapseFrames.length > 900) {
+        _timelapseBytes -= timelapseFrames.removeAt(0).byteLength;
+      }
+      while (_timelapseBytes > timelapseMaxBytes && timelapseFrames.length > 1) {
+        _timelapseBytes -= timelapseFrames.removeAt(0).byteLength;
+        if (!_timelapseCapWarned) {
+          _timelapseCapWarned = true;
+          toast('Timelapse memory limit reached. Old frames are recycled.');
+        }
+      }
+      if (_timelapseBytes < 0) _timelapseBytes = 0;
     } finally {
       _timelapseBusy = false;
     }
@@ -2035,10 +2460,20 @@ class EditorController extends ChangeNotifier {
       final th = (doc.height * tw / doc.width).round().clamp(1, 256);
       final thumb = compositeScaled(_layerTuples(), tw, th, white: true);
       await store.save(doc, projectId, thumbnail: thumb);
+      if (!_dirty) {
+        _saveMaxTimer?.cancel();
+        _saveMaxTimer = null;
+      }
+      _saveFailToastShown = false;
+      onSaved?.call();
       return true;
-    } catch (_) {
+    } catch (e, st) {
       _dirty = true;
-      if (!_disposed) toast('Autosave failed. Changes are kept and will retry.');
+      AppLog.log('Project save failed', e, st);
+      if (!_disposed && !_saveFailToastShown) {
+        _saveFailToastShown = true;
+        toast('Autosave failed. Changes are kept and will retry.');
+      }
       return false;
     }
   }
@@ -2047,6 +2482,7 @@ class EditorController extends ChangeNotifier {
     if (_strokeActive) cancelStroke();
     if (transforming) cancelTransform();
     if (undo.undo(doc) != null) {
+      undoSerial++;
       _markDirty();
       notify();
     }
@@ -2056,6 +2492,7 @@ class EditorController extends ChangeNotifier {
     if (_strokeActive) cancelStroke();
     if (transforming) cancelTransform();
     if (undo.redo(doc) != null) {
+      undoSerial++;
       _markDirty();
       notify();
     }
@@ -2097,7 +2534,7 @@ class EditorController extends ChangeNotifier {
   }
 
   void importRasterAsLayer(Raster r, String name) {
-    undo.push(UndoStack.capture(doc));
+    _structureUndo();
     // Maintain aspect ratio proportionally; never stretch or distort
     final scale = math.min(doc.width / r.width, doc.height / r.height);
     final useScale = scale < 1.0 ? scale : 1.0;
@@ -2128,6 +2565,7 @@ class EditorController extends ChangeNotifier {
     _disposed = true;
     _playTimer?.cancel();
     _saveTimer?.cancel();
+    _saveMaxTimer?.cancel();
     _timelapseTimer?.cancel();
     // Flush unsaved work instead of dropping it with the timer.
     if (_dirty) unawaited(saveNow());
@@ -2144,3 +2582,88 @@ Raster _timelapseJob(
   ) job,
 ) =>
     compositeScaled(job.$1, job.$2, job.$3, white: true);
+
+/// Off-thread reference composite for "all layers" fills.
+Raster _compositeRefJob(
+  (
+    List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})>,
+    int,
+    int,
+  ) job,
+) =>
+    compositeLayers(job.$1, width: job.$2, height: job.$3);
+
+/// Off-thread magic-wand selection: composite the frame, then flood it.
+Raster _wandSelectJob(
+  ({
+    List<({Raster raster, double opacity, PixBlend mode, bool visible, bool clipped})> layers,
+    int w,
+    int h,
+    int x,
+    int y,
+    int tol,
+    bool contiguous,
+  }) job,
+) {
+  final comp = compositeLayers(job.layers, width: job.w, height: job.h);
+  return job.contiguous
+      ? wandMask(comp, job.x, job.y, job.tol)
+      : wandMaskGlobal(comp, job.x, job.y, job.tol);
+}
+
+/// Path for the richer ibis-style shape kinds (polygon, rounded rectangle,
+/// arrow, speech bubble), shared by the live preview and the committed shape.
+Path shapePathFor(ShapeKind kind, Rect r,
+    {int sides = 6, double corner = 24}) {
+  switch (kind) {
+    case ShapeKind.polygon:
+      final path = Path();
+      final cx = r.center.dx, cy = r.center.dy;
+      final rx = r.width / 2, ry = r.height / 2;
+      final n = sides.clamp(3, 12);
+      for (var i = 0; i < n; i++) {
+        final a = -math.pi / 2 + i * 2 * math.pi / n;
+        final p = Offset(cx + rx * math.cos(a), cy + ry * math.sin(a));
+        if (i == 0) {
+          path.moveTo(p.dx, p.dy);
+        } else {
+          path.lineTo(p.dx, p.dy);
+        }
+      }
+      return path..close();
+    case ShapeKind.roundedRect:
+      final rr = math.max(0.0, math.min(corner, math.min(r.width, r.height) / 2));
+      return Path()
+        ..addRRect(RRect.fromRectAndRadius(r, Radius.circular(rr)));
+    case ShapeKind.arrow:
+      final shaftTop = r.top + r.height * 0.3;
+      final shaftBottom = r.top + r.height * 0.7;
+      final headX = r.left + r.width * 0.62;
+      return Path()
+        ..moveTo(r.left, shaftTop)
+        ..lineTo(headX, shaftTop)
+        ..lineTo(headX, r.top)
+        ..lineTo(r.right, r.center.dy)
+        ..lineTo(headX, r.bottom)
+        ..lineTo(headX, shaftBottom)
+        ..lineTo(r.left, shaftBottom)
+        ..close();
+    case ShapeKind.speechBubble:
+      final bodyH = r.height * 0.78;
+      final body = RRect.fromRectAndRadius(
+          Rect.fromLTWH(r.left, r.top, r.width, bodyH),
+          Radius.circular(math.min(24.0, bodyH / 3)));
+      final path = Path()..addRRect(body);
+      path.addPath(
+        Path()
+          ..moveTo(r.left + r.width * 0.22, r.top + bodyH)
+          ..lineTo(r.left + r.width * 0.36, r.top + bodyH)
+          ..lineTo(r.left + r.width * 0.18, r.bottom)
+          ..close(),
+        Offset.zero,
+      );
+      return path;
+    default:
+      return Path()..addRect(r);
+  }
+}

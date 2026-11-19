@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/foundation.dart';
@@ -8,6 +9,15 @@ import 'package:path_provider/path_provider.dart';
 import '../core/blend.dart';
 import '../core/raster.dart';
 import '../engine/document.dart';
+import '../platform/app_log.dart';
+
+class ProjectLoadException implements Exception {
+  const ProjectLoadException(this.message);
+  final String message;
+
+  @override
+  String toString() => 'ProjectLoadException: $message';
+}
 
 extension PaintDocumentGoodnotes on PaintDocument {
   static final _templateExpando = Expando<String>();
@@ -82,7 +92,9 @@ class ProjectStore {
       try {
         out.add(ProjectMeta.fromJson(
             jsonDecode(await metaFile.readAsString()) as Map<String, dynamic>));
-      } catch (_) {}
+      } catch (err, st) {
+        AppLog.log('Unreadable project meta: ${e.path}', err, st);
+      }
     }
     out.sort((a, b) => b.modified.compareTo(a.modified));
     return out;
@@ -122,11 +134,24 @@ class ProjectStore {
     ];
   }
 
+  static final Map<String, Future<void>> _writeLocks = {};
+
   /// Writes the project. Layer pixel snapshots and metadata are captured
   /// synchronously before the first await so the files always describe one
   /// consistent state of [doc], while heavy PNG/ZIP encoding runs off the
   /// UI thread via [compute]. Unchanged layers reuse cached PNG bytes.
-  Future<void> save(PaintDocument doc, String id, {Raster? thumbnail}) async {
+  /// Writes for one project are serialized so concurrent saves cannot fight
+  /// over the temp file.
+  Future<void> save(PaintDocument doc, String id, {Raster? thumbnail}) {
+    final prev = _writeLocks[id] ?? Future<void>.value();
+    final run = prev.then((_) => _saveImpl(doc, id, thumbnail: thumbnail),
+        onError: (_) => _saveImpl(doc, id, thumbnail: thumbnail));
+    _writeLocks[id] = run.then((_) {}, onError: (_) {});
+    return run;
+  }
+
+  Future<void> _saveImpl(PaintDocument doc, String id,
+      {Raster? thumbnail}) async {
     final fileNames = _layerFileNames(doc);
     final layers = <({
       String key,
@@ -216,7 +241,13 @@ class ProjectStore {
     final dir = await root();
     final pdir = Directory('${dir.path}/$id');
     if (!await pdir.exists()) await pdir.create(recursive: true);
-    await _writeAtomic(File('${pdir.path}/project.pix'), encoded.zip);
+    final pixFile = File('${pdir.path}/project.pix');
+    if (await pixFile.exists()) {
+      try {
+        await pixFile.copy('${pixFile.path}.bak');
+      } catch (_) {}
+    }
+    await _writeAtomic(pixFile, encoded.zip);
     await _writeAtomic(File('${pdir.path}/meta.json'), meta);
     if (encoded.thumbBytes != null) {
       await _writeAtomic(File('${pdir.path}/thumb.png'), encoded.thumbBytes!);
@@ -327,69 +358,113 @@ class ProjectStore {
       file = File('${dir.path}/$id/project.pix.tmp');
       if (!await file.exists()) return null;
     }
-    final archive = ZipDecoder().decodeBytes(await file.readAsBytes());
-    final manifestEntry = archive.findFile('manifest.json');
-    if (manifestEntry == null) return null;
-    final m = jsonDecode(utf8.decode(manifestEntry.content as List<int>))
-        as Map<String, dynamic>;
-    final rawFrames = (m['frames'] as List?) ?? const [];
-    final frames = <Frame>[];
-    for (final f in rawFrames) {
-      final fMap = f as Map<String, dynamic>;
-      final layers = <PaintLayer>[];
-      final rawLayers = (fMap['layers'] as List?) ?? const [];
-      for (final l in rawLayers) {
-        final lMap = l as Map<String, dynamic>;
-        final fileName = lMap['file'] as String?;
-        final entry = fileName != null ? archive.findFile(fileName) : null;
-        final raster = entry != null
-            ? Raster.fromPng(Uint8List.fromList(entry.content as List<int>))
-            : null;
-        layers.add(PaintLayer(
-          id: (lMap['id'] as String?) ?? 'layer',
-          name: (lMap['name'] as String?) ?? 'Layer',
-          raster: raster ?? Raster(m['width'] as int, m['height'] as int),
-          opacity: ((lMap['opacity'] as num?) ?? 1.0).toDouble(),
-          blend: PixBlend.values[((lMap['blend'] as int?) ?? 0)
-              .clamp(0, PixBlend.values.length - 1)],
-          visible: (lMap['visible'] as bool?) ?? true,
-          locked: (lMap['locked'] as bool?) ?? false,
-          alphaLock: (lMap['alphaLock'] as bool?) ?? false,
-          clipped: (lMap['clipped'] as bool?) ?? false,
-        ));
+    var raw = await file.readAsBytes();
+    // Zip + PNG decoding on the UI thread froze large projects for seconds.
+    var decoded = await Isolate.run(() => _decodeProjectArchive(raw));
+    if (decoded.frames == null) {
+      final bak = File('${dir.path}/$id/project.pix.bak');
+      if (await bak.exists()) {
+        raw = await bak.readAsBytes();
+        decoded = await Isolate.run(() => _decodeProjectArchive(raw));
+        if (decoded.frames != null) {
+          AppLog.log('Project recovered from backup: $id');
+          try {
+            await _writeAtomic(File('${dir.path}/$id/project.pix'), raw);
+          } catch (_) {}
+        }
       }
-      if (layers.isEmpty) {
-        layers.add(PaintLayer(
-            id: 'base',
-            name: 'Layer 1',
-            raster: Raster(m['width'] as int, m['height'] as int)));
-      }
-      final rawActiveIndex = (fMap['activeIndex'] as int?) ?? 0;
-      final activeIndex = rawActiveIndex.clamp(0, layers.length - 1);
-      frames.add(Frame(layers: layers, activeIndex: activeIndex));
     }
-    if (frames.isEmpty) {
-      final defaultLayer = PaintLayer(
-        id: 'base',
-        name: 'Layer 1',
-        raster: Raster(m['width'] as int, m['height'] as int),
-      );
-      frames.add(Frame(layers: [defaultLayer], activeIndex: 0));
+    final frames = decoded.frames;
+    if (frames == null) {
+      AppLog.log('Project load failed (no valid archive): $id');
+      throw const ProjectLoadException('project archive is corrupt');
     }
-    final rawFrameIndex = (m['frameIndex'] as int?) ?? 0;
+    if (decoded.total > 0 && decoded.missing * 4 > decoded.total) {
+      AppLog.log(
+          'Project $id is missing ${decoded.missing} of ${decoded.total} layers');
+      throw const ProjectLoadException('too many layers are missing');
+    }
+    if (decoded.missing > 0) {
+      AppLog.log(
+          'Project $id opened with ${decoded.missing}/${decoded.total} layers blank');
+    }
     final doc = PaintDocument(
-      width: m['width'] as int,
-      height: m['height'] as int,
+      width: decoded.width,
+      height: decoded.height,
       frames: frames,
-      name: (m['name'] as String?) ?? 'Untitled',
-      frameIndex: rawFrameIndex.clamp(0, frames.length - 1),
-      created: m['created'] != null
-          ? DateTime.fromMillisecondsSinceEpoch(m['created'] as int)
+      name: decoded.name,
+      frameIndex: decoded.frameIndex.clamp(0, frames.length - 1),
+      created: decoded.createdMs != null
+          ? DateTime.fromMillisecondsSinceEpoch(decoded.createdMs!)
           : null,
     );
-    doc.paperTemplate = (m['paperTemplate'] as String?) ?? 'none';
-    doc.paperWarmTint = (m['paperWarmTint'] as bool?) ?? false;
+    doc.paperTemplate = decoded.paperTemplate;
+    doc.paperWarmTint = decoded.paperWarmTint;
     return doc;
+  }
+
+  /// Raw .pix archive bytes for cloud backup.
+  Future<Uint8List?> packageBytes(String id) async {
+    final dir = await root();
+    var file = File('${dir.path}/$id/project.pix');
+    if (!await file.exists()) {
+      file = File('${dir.path}/$id/project.pix.tmp');
+      if (!await file.exists()) return null;
+    }
+    return file.readAsBytes();
+  }
+
+  /// Imports a .pix archive as a NEW project; existing projects are never
+  /// overwritten. The archive is validated before anything touches disk.
+  Future<String> importBytes(Uint8List zipBytes, String name,
+      {Uint8List? thumbBytes}) async {
+    if (zipBytes.length > 64 * 1024 * 1024) {
+      throw const FormatException('project is too large');
+    }
+    final Archive archive;
+    try {
+      archive = ZipDecoder().decodeBytes(zipBytes, verify: true);
+    } catch (_) {
+      throw const FormatException('project is not a valid archive');
+    }
+    final manifestEntry = archive.findFile('manifest.json');
+    if (manifestEntry == null) {
+      throw const FormatException('manifest.json missing');
+    }
+    final m = jsonDecode(utf8.decode(manifestEntry.content as List<int>))
+        as Map<String, dynamic>;
+    final width = m['width'];
+    final height = m['height'];
+    if (width is! int ||
+        height is! int ||
+        width <= 0 ||
+        height <= 0 ||
+        width > 8192 ||
+        height > 8192) {
+      throw const FormatException('invalid canvas size');
+    }
+    final newId = DateTime.now().microsecondsSinceEpoch.toString();
+    final dir = await root();
+    final pdir = Directory('${dir.path}/$newId');
+    await pdir.create(recursive: true);
+    await _writeAtomic(File('${pdir.path}/project.pix'), zipBytes);
+    final meta = utf8.encode(jsonEncode(ProjectMeta(
+      id: newId,
+      name: name.trim().isEmpty ? 'Imported' : name.trim(),
+      width: width,
+      height: height,
+      created: DateTime.now(),
+      modified: DateTime.now(),
+      frameCount: (m['frames'] as List?)?.length ?? 1,
+    ).toJson()));
+    await _writeAtomic(File('${pdir.path}/meta.json'), meta);
+    if (thumbBytes != null && thumbBytes.isNotEmpty) {
+      try {
+        await _writeAtomic(File('${pdir.path}/thumb.png'), thumbBytes);
+      } catch (_) {}
+    }
+    await rename(newId, name.trim().isEmpty ? 'Imported' : name.trim());
+    return newId;
   }
 
   /// Lightweight rename that updates [meta.json] and [manifest.json] without
@@ -453,4 +528,99 @@ class ProjectStore {
     await save(doc, newId);
     return newId;
   }
+}
+
+/// Zip + per-layer PNG decode, run inside an isolate when a project opens.
+/// Returns frames (or `frames == null` when the archive has no manifest).
+({
+  List<Frame>? frames,
+  int frameIndex,
+  int width,
+  int height,
+  String name,
+  int? createdMs,
+  String paperTemplate,
+  bool paperWarmTint,
+  int missing,
+  int total,
+}) _decodeProjectArchive(Uint8List raw) {
+  Archive? archive;
+  try {
+    final candidate = ZipDecoder().decodeBytes(raw);
+    if (candidate.findFile('manifest.json') != null) archive = candidate;
+  } catch (_) {}
+  if (archive == null) {
+    return (
+      frames: null,
+      frameIndex: 0,
+      width: 0,
+      height: 0,
+      name: '',
+      createdMs: null,
+      paperTemplate: 'none',
+      paperWarmTint: false,
+      missing: 0,
+      total: 0,
+    );
+  }
+  final manifestEntry = archive.findFile('manifest.json')!;
+  final m = jsonDecode(utf8.decode(manifestEntry.content as List<int>))
+      as Map<String, dynamic>;
+  final width = m['width'] as int;
+  final height = m['height'] as int;
+  final rawFrames = (m['frames'] as List?) ?? const [];
+  final frames = <Frame>[];
+  var totalLayers = 0;
+  var missingLayers = 0;
+  for (final f in rawFrames) {
+    final fMap = f as Map<String, dynamic>;
+    final layers = <PaintLayer>[];
+    final rawLayers = (fMap['layers'] as List?) ?? const [];
+    for (final l in rawLayers) {
+      final lMap = l as Map<String, dynamic>;
+      final fileName = lMap['file'] as String?;
+      final entry = fileName != null ? archive.findFile(fileName) : null;
+      final raster = entry != null
+          ? Raster.fromPng(Uint8List.fromList(entry.content as List<int>))
+          : null;
+      totalLayers++;
+      if (raster == null) missingLayers++;
+      layers.add(PaintLayer(
+        id: (lMap['id'] as String?) ?? 'layer',
+        name: (lMap['name'] as String?) ?? 'Layer',
+        raster: raster ?? Raster(width, height),
+        opacity: ((lMap['opacity'] as num?) ?? 1.0).toDouble(),
+        blend: PixBlend.values[((lMap['blend'] as int?) ?? 0)
+            .clamp(0, PixBlend.values.length - 1)],
+        visible: (lMap['visible'] as bool?) ?? true,
+        locked: (lMap['locked'] as bool?) ?? false,
+        alphaLock: (lMap['alphaLock'] as bool?) ?? false,
+        clipped: (lMap['clipped'] as bool?) ?? false,
+      ));
+    }
+    if (layers.isEmpty) {
+      layers.add(PaintLayer(
+          id: 'base', name: 'Layer 1', raster: Raster(width, height)));
+    }
+    final rawActiveIndex = (fMap['activeIndex'] as int?) ?? 0;
+    final activeIndex = rawActiveIndex.clamp(0, layers.length - 1);
+    frames.add(Frame(layers: layers, activeIndex: activeIndex));
+  }
+  if (frames.isEmpty) {
+    frames.add(Frame(layers: [
+      PaintLayer(id: 'base', name: 'Layer 1', raster: Raster(width, height))
+    ], activeIndex: 0));
+  }
+  return (
+    frames: frames,
+    frameIndex: (m['frameIndex'] as int?) ?? 0,
+    width: width,
+    height: height,
+    name: (m['name'] as String?) ?? 'Untitled',
+    createdMs: m['created'] as int?,
+    paperTemplate: (m['paperTemplate'] as String?) ?? 'none',
+    paperWarmTint: (m['paperWarmTint'] as bool?) ?? false,
+    missing: missingLayers,
+    total: totalLayers,
+  );
 }

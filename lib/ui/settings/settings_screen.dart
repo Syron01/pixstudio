@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../../services/auth_service.dart';
+import '../../services/cloud_sync.dart';
 import '../../state/settings_controller.dart';
 import '../glass.dart';
 import '../l10n.dart';
@@ -573,6 +575,78 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ]);
   }
 
+  Widget _accountSection(BuildContext context) {
+    final auth = AuthService.instance;
+    final cloud = CloudSyncService.instance;
+    return AnimatedBuilder(
+      animation: Listenable.merge([auth, cloud]),
+      builder: (context, _) {
+        final t = Px.of(context);
+        final user = auth.user;
+        if (user == null) {
+          return _section(tr(context, 'Account'), [
+            Text(
+              tr(context,
+                  'Sign in to back up drawings and restore them on another device.'),
+              style: Px.body(context, 14, color: t.muted),
+            ),
+            const SizedBox(height: 10),
+            _pillButton(tr(context, 'Sign in with Google'), () {
+              auth.signInWithGoogle();
+            }),
+          ]);
+        }
+        return _section(tr(context, 'Account'), [
+          Text(
+            user.displayName ?? tr(context, 'Account'),
+            style: Px.body(context, 16,
+                weight: FontWeight.w600, color: t.text),
+          ),
+          if (user.email != null)
+            Text(user.email!, style: Px.body(context, 13, color: t.muted)),
+          _switchRow(
+            tr(context, 'Auto backup'),
+            cloud.autoBackup,
+            (v) => cloud.setAutoBackup(v),
+            subtitle: tr(context, 'Back up automatically after changes'),
+          ),
+          Text(
+            '${tr(context, 'Used')}: '
+            '${(cloud.usedBytes / (1024 * 1024)).toStringAsFixed(1)} MB · '
+            '${tr(context, 'Free plan: 1 GB shared storage')}',
+            style: Px.body(context, 12, color: t.muted),
+          ),
+          _pillButton(tr(context, 'Sign out'), () {
+            auth.signOut();
+          }),
+          _pillButton(tr(context, 'Delete account'), _confirmDeleteAccount),
+        ]);
+      },
+    );
+  }
+
+  Future<void> _confirmDeleteAccount() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr(ctx, 'Delete account')),
+        content:
+            Text(tr(ctx, 'Delete account? This removes cloud backups too.')),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr(ctx, 'Cancel')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr(ctx, 'Delete')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await AuthService.instance.deleteAccount();
+  }
+
   // ---- build -----------------------------------------------------------
 
   @override
@@ -613,6 +687,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               _languageSection(context, s),
             ];
             final rightSections = <Widget>[
+              _accountSection(context),
               _canvasSection(context, s),
               _brushSection(context, s),
               _undoSection(context, s),

@@ -1,0 +1,56 @@
+{
+  "project_info": {
+    "project_number": "200493687761",
+    "firebase_url": "https://pixstudio-art-default-rtdb.europe-west1.firebasedatabase.app",
+    "project_id": "pixstudio-art",
+    "storage_bucket": "pixstudio-art.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:200493687761:android:42ce1a814b01083cf2b6f0",
+        "android_client_info": {
+          "package_name": "com.pixstudio.pixstudio"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "200493687761-6mpmm43o6isqqcd9fgman6eg7slq970c.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.pixstudio.pixstudio",
+            "certificate_hash": "5efcf4ac2450fe68b877a89bb5aa5c7a425d01cf"
+          }
+        },
+        {
+          "client_id": "200493687761-ss2gi0nmuq60ohu86pagvmi507la42q2.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.pixstudio.pixstudio",
+            "certificate_hash": "c9486bc408509985ca1a78e3cdaccabd8b7e4da3"
+          }
+        },
+        {
+          "client_id": "200493687761-omamf4qjbfs8joscmq9omltu10snh914.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyApWoczMgiB5G8b33ts77okT_sT1ax__7Y"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "200493687761-omamf4qjbfs8joscmq9omltu10snh914.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

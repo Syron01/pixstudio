@@ -71,18 +71,18 @@ class _AnimationBarState extends State<AnimationBar> {
 
     for (var i = 0; i < layers.length; i++) {
       final l = layers[i];
-      if (!l.visible) continue;
-      final src = layerThumb(i);
       if (l.clipped && i > 0) {
-        final below = layerThumb(i - 1);
-        final tmp = below.clone();
-        tmp.composite(src, opacity: l.opacity, mode: l.blend);
-        for (var p = 3; p < tmp.bytes.length; p += 4) {
-          tmp.bytes[p] = (tmp.bytes[p] * below.bytes[p] / 255).round();
+        if (!l.visible) continue;
+        var baseIdx = i - 1;
+        while (baseIdx > 0 && layers[baseIdx].clipped) {
+          baseIdx--;
         }
-        out.composite(tmp);
+        if (!layers[baseIdx].visible) continue;
+        out.composite(layerThumb(i),
+            opacity: l.opacity, mode: l.blend, mask: layerThumb(baseIdx));
       } else {
-        out.composite(src, opacity: l.opacity, mode: l.blend);
+        if (!l.visible) continue;
+        out.composite(layerThumb(i), opacity: l.opacity, mode: l.blend);
       }
     }
     return out;

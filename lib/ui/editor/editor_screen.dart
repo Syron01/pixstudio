@@ -37,7 +37,7 @@ class EditorScreen extends StatefulWidget {
   State<EditorScreen> createState() => _EditorScreenState();
 }
 
-class _EditorScreenState extends State<EditorScreen> {
+class _EditorScreenState extends State<EditorScreen> with WidgetsBindingObserver {
   /// The one open floating window: tool / brush / layers / color / options.
   String? _win;
   Offset? _winPos;
@@ -59,6 +59,7 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // Restore paper template and warm tint if persisted on doc
     if (c.doc.paperTemplate != 'none') {
       try {
@@ -94,6 +95,7 @@ class _EditorScreenState extends State<EditorScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     c.removeListener(_syncDocPaper);
     widget.settings.removeListener(_onSettings);
     _toastTimer?.cancel();
@@ -101,9 +103,57 @@ class _EditorScreenState extends State<EditorScreen> {
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.detached) {
+      // Android can kill a backgrounded app without warning; flush now.
+      unawaited(c.saveNow());
+    }
+  }
+
   Future<void> _back() async {
     _syncDocPaper();
-    await c.saveNow();
+    var ok = await c.saveNow();
+    while (ok && c.hasUnsavedChanges) {
+      ok = await c.saveNow();
+    }
+    if (!mounted) return;
+    while (!ok) {
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: Text(tr(ctx, 'Save failed')),
+          content:
+              Text(tr(ctx, 'Changes could not be saved. What do you want to do?')),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'stay'),
+              child: Text(tr(ctx, 'Stay')),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, 'discard'),
+              child: Text(tr(ctx, 'Exit anyway')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, 'retry'),
+              child: Text(tr(ctx, 'Retry')),
+            ),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'discard') break;
+      if (choice != 'retry') return;
+      ok = await c.saveNow();
+      while (ok && c.hasUnsavedChanges) {
+        ok = await c.saveNow();
+      }
+      if (!mounted) return;
+    }
     if (mounted) Navigator.pop(context);
   }
 
@@ -305,6 +355,12 @@ class _EditorScreenState extends State<EditorScreen> {
         return tr(context, 'Text');
       case ToolType.hand:
         return tr(context, 'Hand');
+      case ToolType.lassoFill:
+        return tr(context, 'Lasso fill');
+      case ToolType.lassoEraser:
+        return tr(context, 'Lasso eraser');
+      case ToolType.liquify:
+        return tr(context, 'Liquify pen');
     }
   }
 
@@ -802,7 +858,7 @@ class _EditorScreenState extends State<EditorScreen> {
                               vertical: 10,
                             ),
                             child: Text(
-                              _toast!,
+                              tr(context, _toast!),
                               style: Px.body(
                                 context,
                                 13,

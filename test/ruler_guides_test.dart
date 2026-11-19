@@ -86,7 +86,41 @@ void main() {
     expect(moved.dy, closeTo(30 / c.zoom, 0.5));
   });
 
-  testWidgets('long press samples a colour and restores the tool',
+  testWidgets('long press samples a colour, moving resumes the stroke',
+      (tester) async {
+    final c = await pumpCanvas(tester);
+    final layer = c.doc.activeLayer;
+    for (var i = 0; i < layer.raster.bytes.length; i += 4) {
+      layer.raster.bytes[i] = 230;
+      layer.raster.bytes[i + 1] = 20;
+      layer.raster.bytes[i + 2] = 20;
+      layer.raster.bytes[i + 3] = 255;
+    }
+    layer.bump();
+    c.tool = ToolType.brush;
+    c.notify();
+    await tester.pump();
+    final originalColor = c.color;
+
+    final at = screenOf(tester, c, const Offset(200, 200));
+    final g = await tester.startGesture(at);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(c.tool, ToolType.brush);
+    expect(c.quickPickColor, isNotNull);
+    expect(c.quickPickColor!.r, greaterThan(0.8));
+
+    await g.moveBy(const Offset(20, 0));
+    await tester.pump();
+    expect(c.quickPickColor, isNull);
+    expect(c.color, originalColor);
+    await g.up();
+    await tester.pump();
+    expect(c.tool, ToolType.brush);
+    expect(c.undo.undoCount, 1);
+    c.dispose();
+  });
+
+  testWidgets('long press then release picks the colour without a stroke',
       (tester) async {
     final c = await pumpCanvas(tester);
     final layer = c.doc.activeLayer;
@@ -104,15 +138,11 @@ void main() {
     final at = screenOf(tester, c, const Offset(200, 200));
     final g = await tester.startGesture(at);
     await tester.pump(const Duration(milliseconds: 600));
-    expect(c.tool, ToolType.picker);
-    expect(c.quickPickColor, isNotNull);
-    expect(c.quickPickColor!.r, greaterThan(0.8));
-    await g.moveBy(const Offset(10, 10));
-    await tester.pump();
     await g.up();
     await tester.pump();
-    expect(c.tool, ToolType.brush);
-    expect(c.quickPickColor, isNull);
     expect(c.color.r, greaterThan(0.8));
+    expect(c.liveDabs, isEmpty);
+    expect(c.undo.undoCount, 0);
+    c.dispose();
   });
 }

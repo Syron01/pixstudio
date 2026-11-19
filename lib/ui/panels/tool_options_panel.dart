@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../engine/liquify.dart';
 import '../../state/editor_controller.dart';
 import '../glass.dart';
 import '../l10n.dart';
@@ -19,6 +20,7 @@ class ToolOptionsPanel extends StatefulWidget {
 
 class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
   double _feather = 8;
+  double _expand = 4;
   double _nudgeStep = 1;
 
   EditorController get c => widget.c;
@@ -86,6 +88,14 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
             c.fillAntialias = v;
             c.notify();
           }),
+          _switch('Fill outside', c.fillOutside, (v) {
+            c.fillOutside = v;
+            c.notify();
+          }),
+          _switch('Erase fill', c.fillErase, (v) {
+            c.fillErase = v;
+            c.notify();
+          }),
         ];
       case ToolType.select:
         final hasSelection = c.selection != null;
@@ -105,11 +115,16 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
               c.notify();
             },
           ),
-          if (c.selectShape == SelectShape.wand)
+          if (c.selectShape == SelectShape.wand) ...[
             _slider('Tolerance', c.wandTolerance.toDouble(), 0, 128, (v) {
               c.wandTolerance = v.round();
               c.notify();
             }),
+            _switch('Global', c.wandContiguous == false, (v) {
+              c.wandContiguous = !v;
+              c.notify();
+            }),
+          ],
           _pills([
             ('Select all', Icons.select_all, c.selectAll),
             ('Deselect', Icons.deselect, hasSelection ? c.clearSelection : null),
@@ -185,17 +200,42 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
               hasSelection ? () => c.featherSelection(_feather.round()) : null,
             ),
           ),
+          const SizedBox(height: 14),
+          _subheader('Expand / contract'),
+          _slider('Expand / contract', _expand, -20, 20,
+              (v) => setState(() => _expand = v), step: 1),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: _pill(
+              'Apply',
+              Icons.open_in_full,
+              hasSelection ? () => c.expandSelection(_expand.round()) : null,
+            ),
+          ),
         ];
       case ToolType.shape:
         return [
           _header('Shapes'),
           _segmented(
-            ['Line', 'Rectangle', 'Ellipse', 'Star'],
+            [
+              'Line',
+              'Rectangle',
+              'Ellipse',
+              'Star',
+              'Polygon',
+              'Rounded rect',
+              'Arrow',
+              'Speech bubble',
+            ],
             [
               Icons.horizontal_rule,
               Icons.crop_square,
               Icons.circle_outlined,
               Icons.star_outline,
+              Icons.hexagon_outlined,
+              Icons.rounded_corner,
+              Icons.arrow_forward,
+              Icons.chat_bubble_outline,
             ],
             ShapeKind.values.indexOf(c.shapeKind),
             (i) {
@@ -203,6 +243,16 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
               c.notify();
             },
           ),
+          if (c.shapeKind == ShapeKind.polygon)
+            _slider('Sides', c.polygonSides.toDouble(), 3, 12, (v) {
+              c.polygonSides = v.round();
+              c.notify();
+            }, step: 1),
+          if (c.shapeKind == ShapeKind.roundedRect)
+            _slider('Corner', c.shapeCorner, 0, 80, (v) {
+              c.shapeCorner = v;
+              c.notify();
+            }),
           _switch('Fill shape', c.shapeFill, (v) {
             c.shapeFill = v;
             c.notify();
@@ -474,6 +524,36 @@ class _ToolOptionsPanelState extends State<ToolOptionsPanel> {
         return [
           _header('Hand'),
           _hint('Drag to pan the canvas.'),
+        ];
+      case ToolType.lassoFill:
+      case ToolType.lassoEraser:
+        return [
+          _header(c.tool == ToolType.lassoFill ? 'Lasso fill' : 'Lasso eraser'),
+          _hint(c.tool == ToolType.lassoFill
+              ? 'Draw a loop; the enclosed area is filled with the current color.'
+              : 'Draw a loop; the enclosed area is erased.'),
+        ];
+      case ToolType.liquify:
+        return [
+          _header('Liquify pen'),
+          _segmented(
+            ['Push', 'Twirl', 'Pinch', 'Bloat'],
+            [Icons.west, Icons.rotate_right, Icons.compress, Icons.zoom_out_map],
+            LiquifyMode.values.indexOf(c.liquifyMode),
+            (i) {
+              c.liquifyMode = LiquifyMode.values[i];
+              c.notify();
+            },
+          ),
+          _slider('Size', c.brushSize, 8, 300, (v) {
+            c.brushSize = v;
+            c.notify();
+          }),
+          _slider('Strength', c.liquifyStrength, 0.1, 1, (v) {
+            c.liquifyStrength = v;
+            c.notify();
+          }),
+          _hint('Drag on the canvas to warp the active layer.'),
         ];
     }
   }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -12,6 +13,85 @@ final List<double> _sScratch = List<double>.filled(3, 0.0);
 final List<double> _bScratch = List<double>.filled(3, 0.0);
 
 double _clamp01(double x) => x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x);
+
+/// Top-level so large layers can be premultiplied inside an isolate.
+Uint8List _premultiplyRgba(Uint8List bytes) {
+  final len = bytes.length;
+  final premul = Uint8List(len);
+  if (Endian.host == Endian.little &&
+      len >= 4 &&
+      (bytes.offsetInBytes & 3) == 0) {
+    final src32 = Uint32List.view(bytes.buffer, bytes.offsetInBytes, len >> 2);
+    final dst32 = Uint32List.view(premul.buffer, 0, len >> 2);
+    final n = src32.length;
+    var i = 0;
+    // Skip 2 transparent pixels at a time when aligned on empty regions.
+    if ((bytes.offsetInBytes & 7) == 0 && n >= 2) {
+      final src64 = Uint64List.view(bytes.buffer, bytes.offsetInBytes, n >> 1);
+      final pairs = src64.length;
+      for (var k = 0; k < pairs; k++) {
+        final v64 = src64[k];
+        if (v64 == 0) continue;
+        final idx0 = k << 1;
+        final p0 = src32[idx0];
+        final a0 = p0 >>> 24;
+        if (a0 == 255) {
+          dst32[idx0] = p0;
+        } else if (a0 != 0) {
+          final b = idx0 << 2;
+          premul[b] = (bytes[b] * a0 * 32897) >> 23;
+          premul[b + 1] = (bytes[b + 1] * a0 * 32897) >> 23;
+          premul[b + 2] = (bytes[b + 2] * a0 * 32897) >> 23;
+          premul[b + 3] = a0;
+        }
+        final idx1 = idx0 + 1;
+        final p1 = src32[idx1];
+        final a1 = p1 >>> 24;
+        if (a1 == 255) {
+          dst32[idx1] = p1;
+        } else if (a1 != 0) {
+          final b = idx1 << 2;
+          premul[b] = (bytes[b] * a1 * 32897) >> 23;
+          premul[b + 1] = (bytes[b + 1] * a1 * 32897) >> 23;
+          premul[b + 2] = (bytes[b + 2] * a1 * 32897) >> 23;
+          premul[b + 3] = a1;
+        }
+      }
+      i = pairs << 1;
+    }
+    for (; i < n; i++) {
+      final p = src32[i];
+      if (p == 0) continue;
+      final a = p >>> 24;
+      if (a == 255) {
+        dst32[i] = p;
+      } else if (a != 0) {
+        final b = i << 2;
+        premul[b] = (bytes[b] * a * 32897) >> 23;
+        premul[b + 1] = (bytes[b + 1] * a * 32897) >> 23;
+        premul[b + 2] = (bytes[b + 2] * a * 32897) >> 23;
+        premul[b + 3] = a;
+      }
+    }
+  } else {
+    for (var i = 0; i < len; i += 4) {
+      final a = bytes[i + 3];
+      if (a == 0) continue;
+      if (a == 255) {
+        premul[i] = bytes[i];
+        premul[i + 1] = bytes[i + 1];
+        premul[i + 2] = bytes[i + 2];
+        premul[i + 3] = 255;
+      } else {
+        premul[i] = (bytes[i] * a * 32897) >> 23;
+        premul[i + 1] = (bytes[i + 1] * a * 32897) >> 23;
+        premul[i + 2] = (bytes[i + 2] * a * 32897) >> 23;
+        premul[i + 3] = a;
+      }
+    }
+  }
+  return premul;
+}
 
 double _sepBlend(PixBlend mode, double cb, double cs) {
   switch (mode) {
@@ -362,78 +442,16 @@ class Raster {
     }
   }
 
-  Future<ui.Image> toUiImage() async {
+  /// Converts to a GPU texture. [offThread] moves the premultiply pass into an
+  /// isolate for big buffers (undo on 4K layers), keeping the UI thread free.
+  Future<ui.Image> toUiImage({bool offThread = false}) async {
     final len = bytes.length;
-    final premul = Uint8List(len);
-    if (Endian.host == Endian.little && len >= 4 && (bytes.offsetInBytes & 3) == 0) {
-      final src32 = Uint32List.view(bytes.buffer, bytes.offsetInBytes, len >> 2);
-      final dst32 = Uint32List.view(premul.buffer, 0, len >> 2);
-      final n = src32.length;
-      var i = 0;
-      // Skip 2 transparent pixels at a time when aligned on empty regions.
-      if ((bytes.offsetInBytes & 7) == 0 && n >= 2) {
-        final src64 = Uint64List.view(bytes.buffer, bytes.offsetInBytes, n >> 1);
-        final pairs = src64.length;
-        for (var k = 0; k < pairs; k++) {
-          final v64 = src64[k];
-          if (v64 == 0) continue;
-          final idx0 = k << 1;
-          final p0 = src32[idx0];
-          final a0 = p0 >>> 24;
-          if (a0 == 255) {
-            dst32[idx0] = p0;
-          } else if (a0 != 0) {
-            final b = idx0 << 2;
-            premul[b] = (bytes[b] * a0 * 32897) >> 23;
-            premul[b + 1] = (bytes[b + 1] * a0 * 32897) >> 23;
-            premul[b + 2] = (bytes[b + 2] * a0 * 32897) >> 23;
-            premul[b + 3] = a0;
-          }
-          final idx1 = idx0 + 1;
-          final p1 = src32[idx1];
-          final a1 = p1 >>> 24;
-          if (a1 == 255) {
-            dst32[idx1] = p1;
-          } else if (a1 != 0) {
-            final b = idx1 << 2;
-            premul[b] = (bytes[b] * a1 * 32897) >> 23;
-            premul[b + 1] = (bytes[b + 1] * a1 * 32897) >> 23;
-            premul[b + 2] = (bytes[b + 2] * a1 * 32897) >> 23;
-            premul[b + 3] = a1;
-          }
-        }
-        i = pairs << 1;
-      }
-      for (; i < n; i++) {
-        final p = src32[i];
-        if (p == 0) continue;
-        final a = p >>> 24;
-        if (a == 255) {
-          dst32[i] = p;
-        } else if (a != 0) {
-          final b = i << 2;
-          premul[b] = (bytes[b] * a * 32897) >> 23;
-          premul[b + 1] = (bytes[b + 1] * a * 32897) >> 23;
-          premul[b + 2] = (bytes[b + 2] * a * 32897) >> 23;
-          premul[b + 3] = a;
-        }
-      }
+    final Uint8List premul;
+    if (offThread && len >= 8 * 1024 * 1024) {
+      final copy = Uint8List.fromList(bytes);
+      premul = await Isolate.run(() => _premultiplyRgba(copy));
     } else {
-      for (var i = 0; i < len; i += 4) {
-        final a = bytes[i + 3];
-        if (a == 0) continue;
-        if (a == 255) {
-          premul[i] = bytes[i];
-          premul[i + 1] = bytes[i + 1];
-          premul[i + 2] = bytes[i + 2];
-          premul[i + 3] = 255;
-        } else {
-          premul[i] = (bytes[i] * a * 32897) >> 23;
-          premul[i + 1] = (bytes[i + 1] * a * 32897) >> 23;
-          premul[i + 2] = (bytes[i + 2] * a * 32897) >> 23;
-          premul[i + 3] = a;
-        }
-      }
+      premul = _premultiplyRgba(bytes);
     }
     return decodeImageFromPixels(
         premul, width, height, ui.PixelFormat.rgba8888);
@@ -466,19 +484,9 @@ class Raster {
   }
 
   static Raster fromImage(img.Image image) {
-    final out = Raster(image.width, image.height);
-    var i = 0;
-    for (var y = 0; y < image.height; y++) {
-      for (var x = 0; x < image.width; x++) {
-        final p = image.getPixel(x, y);
-        out.bytes[i] = p.r.toInt();
-        out.bytes[i + 1] = p.g.toInt();
-        out.bytes[i + 2] = p.b.toInt();
-        out.bytes[i + 3] = p.a.toInt();
-        i += 4;
-      }
-    }
-    return out;
+    final bytes = Uint8List.fromList(
+        image.getBytes(order: img.ChannelOrder.rgba));
+    return Raster.fromBytes(image.width, image.height, bytes);
   }
 
   /// Bilinear resample of this raster into [dw] x [dh].
@@ -628,16 +636,15 @@ class Raster {
     }
   }
 
-  /// Composites a list of [layers] onto this raster using unified clipping
-  /// group logic.
+  /// Composites a list of [layers] onto this raster using the same clipping
+  /// rule as the canvas renderer.
   ///
   /// For clipping runs `[base, clipped_1, ..., clipped_k]`:
-  /// - If `!base.visible`, skips the entire clipping run.
-  /// - Clones `base.raster` once into an isolated group buffer.
-  /// - For each visible clipped layer, composites it onto `group` with its
-  ///   opacity and blend mode.
-  /// - Masks `group`'s alpha by `base.raster`'s alpha (`dstIn` clipping).
-  /// - Composites `group` onto this raster with `base.opacity` and `base.blend`.
+  /// - If `!base.visible`, the entire run is skipped.
+  /// - The base is composited once with its own opacity and blend.
+  /// - Each visible clipped layer is masked by the base's raw alpha and then
+  ///   composited with its own opacity and blend (the base's opacity does not
+  ///   scale clipped children; the canvas renderer behaves the same way).
   void compositeLayerList(
     List<dynamic> layers, {
     bool Function(dynamic l)? isVisible,
@@ -656,7 +663,7 @@ class Raster {
           getBlend: getBlend,
           isClipped: isClipped);
 
-      // Find clipping run: all contiguous layers above base with clipped == true.
+      // Find the clipping run: contiguous layers above the base with clipped == true.
       var j = i + 1;
       while (j < layers.length) {
         final next = _extractLayerData(layers[j],
@@ -669,53 +676,20 @@ class Raster {
         j++;
       }
 
-      // If !base.visible or base has no raster, skip the entire clipping run!
       if (!base.visible || base.raster == null) {
         i = j;
         continue;
       }
 
-      final baseRaster = (base.raster!.width == width && base.raster!.height == height)
-          ? base.raster!
-          : base.raster!.resized(width, height);
+      final baseRaster =
+          (base.raster!.width == width && base.raster!.height == height)
+              ? base.raster!
+              : base.raster!.resized(width, height);
 
-      final hasClipped = j > i + 1;
-      if (!hasClipped) {
-        if (base.opacity > 0) {
-          composite(baseRaster, opacity: base.opacity, mode: base.blend);
-        }
-        i = j;
-        continue;
+      if (base.opacity > 0) {
+        composite(baseRaster, opacity: base.opacity, mode: base.blend);
       }
 
-      // Base has one or more clipped layers attached.
-      // Check if any clipped layer is visible.
-      var anyVisibleClipped = false;
-      for (var k = i + 1; k < j; k++) {
-        final c = _extractLayerData(layers[k],
-            isVisible: isVisible,
-            getRaster: getRaster,
-            getOpacity: getOpacity,
-            getBlend: getBlend,
-            isClipped: isClipped);
-        if (c.visible && c.raster != null && c.opacity > 0) {
-          anyVisibleClipped = true;
-          break;
-        }
-      }
-
-      if (!anyVisibleClipped) {
-        if (base.opacity > 0) {
-          composite(baseRaster, opacity: base.opacity, mode: base.blend);
-        }
-        i = j;
-        continue;
-      }
-
-      // 1. Clone base.raster once into an isolated group buffer.
-      final group = baseRaster.clone();
-
-      // 2. For each visible clipped layer, composite onto group with its opacity and blend mode.
       for (var k = i + 1; k < j; k++) {
         final c = _extractLayerData(layers[k],
             isVisible: isVisible,
@@ -724,28 +698,11 @@ class Raster {
             getBlend: getBlend,
             isClipped: isClipped);
         if (!c.visible || c.raster == null || c.opacity <= 0) continue;
-
         final cRaster = (c.raster!.width == width && c.raster!.height == height)
             ? c.raster!
             : c.raster!.resized(width, height);
-
-        group.composite(cRaster, opacity: c.opacity, mode: c.blend);
+        composite(cRaster, opacity: c.opacity, mode: c.blend, mask: baseRaster);
       }
-
-      // 3. Mask group's alpha by base.raster's alpha (dstIn clipping).
-      final gb = group.bytes;
-      final bb = baseRaster.bytes;
-      final len = gb.length;
-      for (var p = 3; p < len; p += 4) {
-        final t = gb[p] * bb[p] + 128;
-        gb[p] = (t + (t >> 8)) >> 8;
-      }
-
-      // 4. Composite group onto this raster with base.opacity and base.blend.
-      if (base.opacity > 0) {
-        composite(group, opacity: base.opacity, mode: base.blend);
-      }
-
       i = j;
     }
   }

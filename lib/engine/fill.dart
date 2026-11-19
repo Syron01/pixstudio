@@ -8,7 +8,8 @@ class FillJob {
       {this.reference,
       this.gapClose = 0,
       this.antialias = false,
-      this.expansion = 0});
+      this.expansion = 0,
+      this.outside = false});
 
   /// Layer pixels. Used as the matching reference when [reference] is null.
   final Uint8List bytes;
@@ -29,6 +30,10 @@ class FillJob {
   /// `-10..10`. Positive values eliminate white halos against anti-aliased
   /// lineart when combined with [antialias].
   final int expansion;
+
+  /// ibis-style "surrounding fill": fill every seed-colored area *except*
+  /// the connected region around the tap (the enclosed inside).
+  final bool outside;
 }
 
 class FillResult {
@@ -107,6 +112,14 @@ FillMask fillMask(FillJob job) {
     region = _erode(region, w, h, -exp);
   }
 
+  if (job.outside) {
+    final flipped = Uint8List(n);
+    for (var p = 0; p < n; p++) {
+      flipped[p] = match[p] & (1 - region[p]);
+    }
+    region = flipped;
+  }
+
   final cov = Uint8List(n);
   if (!job.antialias) {
     for (var p = 0; p < n; p++) {
@@ -116,7 +129,7 @@ FillMask fillMask(FillJob job) {
     // When expansion == 0, ramp only on matching pixels so barrier line art
     // stays crisp. When expanded/eroded, ramp on the modified region boundary
     // so there are no white halos against anti-aliased lineart.
-    final active = exp == 0 ? match : region;
+    final active = (exp == 0 && !job.outside) ? match : region;
     for (var y = 0; y < h; y++) {
       final interiorY = y > 0 && y < h - 1;
       final row = y * w;

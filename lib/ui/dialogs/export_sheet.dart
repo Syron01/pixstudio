@@ -59,12 +59,16 @@ Raster _compositeLayers(List<_LayerJob> layers, int w, int h,
       if (!l.clipped) baseRaster = null;
       continue;
     }
-    if (l.clipped && baseRaster != null) {
-      out.composite(r, opacity: l.opacity, mode: l.blend, mask: baseRaster);
-    } else {
-      baseRaster = r;
-      out.composite(r, opacity: l.opacity, mode: l.blend);
+    if (l.clipped && i > 0) {
+      // A clipped layer whose base is hidden must stay hidden, exactly like
+      // the canvas renderer; never bake it unmasked.
+      if (baseRaster != null) {
+        out.composite(r, opacity: l.opacity, mode: l.blend, mask: baseRaster);
+      }
+      continue;
     }
+    baseRaster = r;
+    out.composite(r, opacity: l.opacity, mode: l.blend);
   }
   return out;
 }

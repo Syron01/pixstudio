@@ -1,9 +1,23 @@
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:image/image.dart' as img;
 
 import '../core/raster.dart';
+
+Raster? _decodeToRaster(Uint8List data) {
+  final decoded = img.decodeImage(data);
+  if (decoded == null) return null;
+  return Raster.fromBytes(
+    decoded.width,
+    decoded.height,
+    decoded.getBytes(order: img.ChannelOrder.rgba),
+  );
+}
+
+/// Top-level so layer PNG encoding can run on a worker isolate.
+Uint8List encodePngJob(Raster raster) => raster.encodePng();
 
 class Exporter {
   static String sanitizeFileName(String fileName) {
@@ -44,9 +58,8 @@ class Exporter {
     final files = await FilePicker.pickFiles(type: FileType.image);
     if (files.isEmpty) return null;
     final bytes = await files.first.readAsBytes();
-    final decoded = img.decodeImage(bytes);
-    if (decoded == null) return null;
-    return Raster.fromImage(decoded);
+    // Decoding + converting a large photo on the UI thread froze the editor.
+    return Isolate.run(() => _decodeToRaster(bytes));
   }
 
   static Uint8List encodeGif(List<Raster> frames, double fps) {

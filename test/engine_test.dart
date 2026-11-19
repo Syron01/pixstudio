@@ -223,7 +223,7 @@ void main() {
     final cats = kBrushCatalog.map((b) => b.category).toSet();
     expect(cats.length, BrushCategory.values.length);
     for (final b in kBrushCatalog) {
-      final s = getSprite(b, 16);
+      final s = getSprite(b);
       expect(s.alpha.length, s.size * s.size);
     }
   });

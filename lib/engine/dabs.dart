@@ -57,13 +57,39 @@ double _smooth(double t) {
   return c * c * (3 - 2 * c);
 }
 
+/// Random source that replays pre-recorded draws, so the live preview dab and
+/// the dab that is eventually stamped consume exactly the same jitter values.
+class _ReplayRandom implements math.Random {
+  _ReplayRandom(this._base, [this._preset]);
+  final math.Random _base;
+  final List<double>? _preset;
+  final List<double> recorded = [];
+  int _i = 0;
+
+  @override
+  double nextDouble() {
+    final p = _preset;
+    final double v =
+        (p != null && _i < p.length) ? p[_i] : _base.nextDouble();
+    _i++;
+    recorded.add(v);
+    return v;
+  }
+
+  @override
+  int nextInt(int max) => _base.nextInt(max);
+
+  @override
+  bool nextBool() => _base.nextBool();
+}
+
 final Map<String, DabSprite> _spriteCache = {};
 
 /// Returns the high-resolution master sprite for [b].
 /// Using a unified high-resolution master sprite guarantees 0ms latency,
 /// eliminates texture recreation during pressure changes, and enables
 /// hardware-instanced drawAtlas GPU rendering.
-DabSprite getSprite(BrushDef b, [double sizePx = 128]) {
+DabSprite getSprite(BrushDef b) {
   const n = 128;
   final key =
       '${b.id}_${b.tip.name}_${b.hardness}_${b.aspect}_${b.texture}_${b.textureScale}_${b.edgeDarken}';
@@ -149,7 +175,6 @@ Dab _buildDab({
   required void Function(double) onAngle,
   double fadeFactor = 1.0,
   bool applyFade = false,
-  void Function(double rawSize, double rawOp)? onFirstMetrics,
 }) {
   final pr = pressureCurve(p.pressure, pressureGamma);
   var size = baseSize;
@@ -172,10 +197,9 @@ Dab _buildDab({
     x += (rnd.nextDouble() * 2 - 1) * d;
     y += (rnd.nextDouble() * 2 - 1) * d;
   }
-  var op = brush.opacity * opacityMul;
+  var op = brush.opacity * opacityMul * brush.flow.clamp(0.0, 1.0);
   if (brush.pressureOpacity) op *= 0.15 + 0.85 * pr;
   op *= 1 + (rnd.nextDouble() * 2 - 1) * brush.opacityJitter;
-  onFirstMetrics?.call(size, op);
   var taper = 1.0;
   if (applyFade) {
     op *= fadeFactor;
@@ -312,7 +336,7 @@ class StrokeDabStream {
   StrokePoint? _prevInputPt;
   StrokePoint? _prevResampledPt;
   double _prevAngle;
-  int _dabIndex = 0;
+  List<double>? _armedDraws;
   math.Random _rnd;
 
   List<Dab> get dabs => _dabs;
@@ -325,7 +349,7 @@ class StrokeDabStream {
     _prevInputPt = null;
     _prevResampledPt = null;
     _prevAngle = brush.angle;
-    _dabIndex = 0;
+    _armedDraws = null;
     _rnd = math.Random(seed);
   }
 
@@ -364,6 +388,10 @@ class StrokeDabStream {
     }
     final applyFade = fadeInPx > 0;
     final fadeFactor = applyFade ? _smooth(_cumDist / fadeInPx) : 1.0;
+    // Replay the jitter values a preview already showed for this dab, so the
+    // committed stroke never jumps on pen lift.
+    final rnd = _ReplayRandom(_rnd, _armedDraws);
+    _armedDraws = null;
     final dab = _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
@@ -375,7 +403,7 @@ class StrokeDabStream {
       cb: _cb,
       hsv: _hsv,
       pressureGamma: pressureGamma,
-      rnd: _rnd,
+      rnd: rnd,
       sprite: _sprite,
       prevAngle: _prevAngle,
       onAngle: (a) => _prevAngle = a,
@@ -384,10 +412,11 @@ class StrokeDabStream {
     );
     _dabs.add(dab);
     _prevResampledPt = p;
-    _dabIndex++;
   }
 
   /// Non-mutating tip dab at [p] so live preview reaches the exact cursor.
+  /// Its jitter draws are recorded and replayed by the next real dab, so the
+  /// committed stroke matches what the preview showed.
   Dab previewTip(StrokePoint p) {
     final dist = _prevResampledPt == null
         ? _cumDist
@@ -396,7 +425,9 @@ class StrokeDabStream {
                 (p.y - _prevResampledPt!.y) * (p.y - _prevResampledPt!.y));
     final applyFade = fadeInPx > 0;
     final fadeFactor = applyFade ? _smooth(dist / fadeInPx) : 1.0;
-    return _buildDab(
+    final replay = _armedDraws;
+    final rnd = _ReplayRandom(_rnd, replay);
+    final dab = _buildDab(
       p: p,
       prevSampled: _prevResampledPt,
       brush: brush,
@@ -407,13 +438,15 @@ class StrokeDabStream {
       cb: _cb,
       hsv: _hsv,
       pressureGamma: pressureGamma,
-      rnd: math.Random(seed + _dabIndex),
+      rnd: rnd,
       sprite: _sprite,
       prevAngle: _prevAngle,
       onAngle: (_) {},
       fadeFactor: fadeFactor,
       applyFade: applyFade,
     );
+    if (replay == null) _armedDraws = rnd.recorded;
+    return dab;
   }
 }
 

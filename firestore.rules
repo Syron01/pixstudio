@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function validProject(d) {
+      return d.name is string && d.name.size() > 0 && d.name.size() <= 100
+        && d.width is int && d.width >= 0 && d.width <= 8192
+        && d.height is int && d.height >= 0 && d.height <= 8192
+        && d.sizeBytes is int && d.sizeBytes > 0 && d.sizeBytes <= 8388608
+        && d.chunkCount is int && d.chunkCount > 0 && d.chunkCount <= 24
+        && d.sha256 is string && d.sha256.size() == 64
+        && d.updatedAt is int
+        && (!d.keys().hasAny(['thumbB64'])
+            || (d.thumbB64 is string && d.thumbB64.size() <= 400000));
+    }
+
+    match /users/{uid} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+      match /cloudProjects/{pid} {
+        allow read, delete: if request.auth != null && request.auth.uid == uid;
+        allow create, update: if request.auth != null
+          && request.auth.uid == uid
+          && validProject(request.resource.data);
+      }
+    }
+
+    match /shares/{code} {
+      allow get: if request.auth != null
+        && resource.data.revoked != true
+        && resource.data.expiresAt > request.time;
+      allow list: if false;
+      allow create: if request.auth != null
+        && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.revoked == false
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && validProject(request.resource.data);
+      allow update, delete: if request.auth != null
+        && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

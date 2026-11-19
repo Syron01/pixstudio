@@ -114,6 +114,28 @@ Uint8List runFilter(FilterJob j) {
       _gradientMap(j);
     case 'levels':
       _levels(j);
+    case 'tone_curve':
+      // Three-point tone curve (shadows / midtones / highlights). Each weight
+      // peaks at its tonal zone so the bands stay independent like an
+      // ibis-style tone curve with three draggable points.
+      final shadows = _p(j, 'shadows', 0).clamp(-1.0, 1.0);
+      final mids = _p(j, 'midtones', 0).clamp(-1.0, 1.0);
+      final highs = _p(j, 'highlights', 0).clamp(-1.0, 1.0);
+      final lut = Uint8List(256);
+      for (var v = 0; v < 256; v++) {
+        final t = v / 255.0;
+        final ws = (1 - t) * (1 - t);
+        final wh = t * t;
+        final wm = 1 - ws - wh;
+        final o = t + shadows * 0.25 * ws + mids * 0.25 * wm + highs * 0.25 * wh;
+        lut[v] = (o.clamp(0.0, 1.0) * 255).round();
+      }
+      for (var i = 0; i < n; i += 4) {
+        if (px[i + 3] == 0) continue;
+        px[i] = lut[px[i]];
+        px[i + 1] = lut[px[i + 1]];
+        px[i + 2] = lut[px[i + 2]];
+      }
     case 'color_balance':
       _colorBalance(j);
     case 'temperature':
@@ -968,6 +990,7 @@ const List<String> kFilterNames = [
   'temperature',
   'color_balance',
   'levels',
+  'tone_curve',
   'invert',
   'grayscale',
   'sepia',

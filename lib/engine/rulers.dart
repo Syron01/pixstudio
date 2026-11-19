@@ -49,16 +49,6 @@ Offset snapToLine(Offset p, Offset origin, double angleRad) {
 Offset snapToParallel(Offset p, Offset origin, double angleRad) =>
     snapToLine(p, origin, angleRad);
 
-/// Projects [p] orthogonally onto the infinite line passing through [a] and [b].
-/// If [a] and [b] are coincident, returns [a].
-Offset snapToLineBetween(Offset p, Offset a, Offset b) {
-  final dx = b.dx - a.dx, dy = b.dy - a.dy;
-  final dSq = dx * dx + dy * dy;
-  if (dSq < 1e-9) return a;
-  final t = ((p.dx - a.dx) * dx + (p.dy - a.dy) * dy) / dSq;
-  return Offset(a.dx + t * dx, a.dy + t * dy);
-}
-
 /// Projects [p] onto the line segment from [a] to [b], clamping to the segment.
 Offset snapToSegment(Offset p, Offset a, Offset b) {
   final dx = b.dx - a.dx, dy = b.dy - a.dy;
